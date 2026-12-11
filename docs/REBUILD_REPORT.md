@@ -168,3 +168,41 @@ bash scripts/optimize_map_package.sh run \
 4. MapStudio 依赖 `agt_spatial_map_core` + `agt_pcd2grid_exporter`（自源仓库迁入的非目标依赖，
    供 studio 编译）。
 5. `ROS_NODE_PATTERNS` 中 `pgo_backend_node`/`pgo_node` 依赖外部包命名，启用 `--pgo` 时才有意义。
+
+## 7. UI 功能补全（在线传感器 + 数据集 + 离线优化）
+
+按用户要求把控制台补齐为覆盖项目全部手动流程的三模式 UI，并补齐在线传感器链路。
+
+### 7.1 新增能力
+
+| 能力 | 实现 |
+|---|---|
+| 在线传感器建图（live） | 移植 `live_source/live_supervisor/yhs_live_sensor/live_launch` + `mapping_live_mid360.launch.py`；CLI 新增 `--live/--robot/--livox-config/--publish-freq/--frame-id/--duration/--sensor-stall-seconds/--record-topics`；原始 bag 固定录制到 `<output>/raw_bag`，结束（服务/停止文件/时长）后自动走 verified 导出 |
+| 数据集建图（bag） | 原有链路保留，UI 增加 dry-run 预览按钮 |
+| 离线优化（optimize） | UI 直接运行 `scripts/optimize_map_package.sh`，支持 voxel/eval-voxel、skip-loops、ascii、force；完成后可查看指标、校验证据包、打开证据包 |
+| 结束录制按钮 | 在线模式调用 `/mapping/session/finish`（domain 89） |
+| 预览计划按钮 | live/bag 两种模式的 CLI `--dry-run` 计划弹窗 |
+| 打包一致性 | `agt_map_exporters` 新增 `mapping_live_supervisor` 入口；`agt_map_console` 补 `setup.cfg` 使 `ros2 run` 可用 |
+
+注：整机底盘驱动（agt_robot_bringup）不在本项目范围，`--robot` 仅作标签，
+`bunker_v1` 与 `yhs_v1` 都使用单 MID360 传感器所有者路径（与源 YHS 路径相同）。
+
+### 7.2 测试
+
+- 新增 `tests/unit/test_live_source.py`（7 项：合法配置/多 host IP/多雷达/同 IP/
+  频率白名单/自定义话题/缺文件）。
+- 新增 `tests/unit/test_cli_live.py`（3 项：live dry-run 计划、缺配置拒绝、
+  位置参数语义）。
+- 新增 `tests/unit/test_console_ui.py`（10 项，offscreen）：全部按钮存在、
+  三模式切换、live/bag/optimize 参数构建、缺输入拒绝；测试过程中发现并修复
+  了 `_update_mask_preview` 缺失的真实缺陷。
+- 回归：`tests/unit + tests/contract + pipeline/optimization/test` 共 45 项全绿；
+  合成 130 帧 E2E 通过（23.4 s）。
+- 冒烟：`scripts/run_mapping.sh --live --livox-config <fixture> --dry-run` 输出
+  正确计划；offscreen 实例化 17 个按钮/3 模式；`DISPLAY=:0` 实际开窗存活。
+
+### 7.3 遗留
+
+- 在线模式的真实传感器全链路（需要物理 MID360 与主机网口配置）本次未实测，
+  仅 dry-run/单测覆盖；真机验证时按 `network_hint` 配置主机 IP 后即可使用。
+- `--pgo` 依赖外部 PGO overlay，未实测（UI/CLI 均已接线）。

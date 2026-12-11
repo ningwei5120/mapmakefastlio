@@ -17,4 +17,5 @@ setup(name=package_name, version='0.1.0', packages=[package_name], data_files=[
         'mapping_wait_ready = agt_map_exporters.session_runtime:wait_ready_main',
         'mapping_export_verified = agt_map_exporters.session_runtime:export_main',
         'mapping_artifact_exporter = agt_map_exporters.artifact_exporter_node:main',
+        'mapping_live_supervisor = pipeline.mapping.live_supervisor:supervisor_main',
     ]})

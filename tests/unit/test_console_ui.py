@@ -1,0 +1,148 @@
+"""建图控制台 UI 自动化测试（offscreen，无显示器）。
+
+覆盖：
+- 全部按钮/控件存在（在线传感器与数据集两种模式的所有操作按钮）；
+- live / bag / optimize 三组参数构建逻辑；
+- dry-run 预览参数追加。
+"""
+import os
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import pytest  # noqa: E402
+
+pytest.importorskip('PyQt5.QtWidgets')
+
+from PyQt5.QtWidgets import QApplication, QPushButton  # noqa: E402
+
+from apps.console.agt_map_console.app import Console  # noqa: E402
+
+
+@pytest.fixture(scope='session')
+def qapp():
+    app = QApplication.instance() or QApplication([])
+    yield app
+
+
+@pytest.fixture()
+def window(qapp):
+    return Console()
+
+
+REQUIRED_BUTTONS = (
+    '预览计划（dry-run）', '开始建图', '停止', '结束录制（在线）', '打开输出目录',
+    '运行优化', '停止优化', '查看指标', '校验证据包', '打开证据包',
+    '刷新话题', '打开 RViz', '关闭所有 ROS 节点',
+    '选择位置', '选择配置', '选择数据集', '选择包',
+)
+
+
+def test_all_buttons_present(window):
+    texts = {button.text() for button in window.findChildren(QPushButton)}
+    missing = [name for name in REQUIRED_BUTTONS if name not in texts]
+    assert not missing, f'missing buttons: {missing}'
+
+
+def test_three_modes_in_combo(window):
+    assert [window.mode_combo.itemData(i) for i in range(window.mode_combo.count())] == \
+        ['live', 'bag', 'optimize']
+
+
+def test_live_widgets_present(window):
+    for name in ('livox_edit', 'robot_combo', 'freq_combo', 'frame_edit',
+                 'duration_spin', 'stall_spin', 'record_topics_edit'):
+        assert hasattr(window, name), f'missing live widget: {name}'
+    assert window.freq_combo.count() == 4
+
+
+def test_optimize_widgets_present(window):
+    for name in ('package_edit', 'voxel_spin', 'eval_voxel_spin', 'skip_loops_check',
+                 'ascii_check', 'force_check'):
+        assert hasattr(window, name), f'missing optimize widget: {name}'
+
+
+def test_mode_switch_visibility(window):
+    window.mode_combo.setCurrentIndex(0)
+    assert window.live_group.isVisibleTo(window)
+    assert not window.optimize_group.isVisibleTo(window)
+    window.mode_combo.setCurrentIndex(2)
+    assert window.optimize_group.isVisibleTo(window)
+    assert not window.live_group.isVisibleTo(window)
+
+
+def test_bag_arguments(window, tmp_path):
+    window.mode_combo.setCurrentIndex(1)
+    bag = tmp_path / 'bag'
+    bag.mkdir()
+    window.bag_edit.setText(str(bag))
+    window.output_edit.setText(str(tmp_path / 'out'))
+    window.rate_spin.setValue(2.0)
+    window.pgo_check.setChecked(False)
+    window.mask_check.setChecked(True)
+    args = window._build_mapping_arguments()
+    assert args is not None
+    assert args[0].endswith('scripts/run_mapping.sh')
+    assert args[1] == str(bag)
+    assert args[2] == str(tmp_path / 'out')
+    joined = ' '.join(args)
+    assert '--rate 2' in joined
+    assert '--no-pgo' in joined
+    assert '--lidar-mask' in joined
+    assert '--setup' in joined
+    dry = window._build_mapping_arguments(dry_run=True)
+    assert dry[-1] == '--dry-run'
+
+
+def test_live_arguments(window, tmp_path):
+    from tests.unit.test_live_source import _config
+    window.mode_combo.setCurrentIndex(0)
+    config = _config(tmp_path)
+    window.livox_edit.setText(str(config))
+    window.output_edit.setText(str(tmp_path / 'live_out'))
+    window.duration_spin.setValue(30.0)
+    window.stall_spin.setValue(8.0)
+    window.record_topics_edit.setText('/tf,/clock')
+    args = window._build_mapping_arguments()
+    assert args is not None
+    joined = ' '.join(args)
+    assert '--live' in joined
+    assert f'--livox-config {config}' in joined
+    assert '--robot bunker_v1' in joined
+    assert '--publish-freq 10' in joined
+    assert '--duration 30' in joined
+    assert '--sensor-stall-seconds 8' in joined
+    assert '--record-topics /tf,/clock' in joined
+
+
+def test_live_requires_config(window, monkeypatch, tmp_path):
+    from PyQt5.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: None)
+    window.mode_combo.setCurrentIndex(0)
+    window.livox_edit.setText('')
+    assert window._build_mapping_arguments() is None
+
+
+def test_optimize_arguments(window, tmp_path):
+    package = tmp_path / 'map_package'
+    (package / 'patches').mkdir(parents=True)
+    window.package_edit.setText(str(package))
+    window.voxel_spin.setValue(0.2)
+    window.eval_voxel_spin.setValue(0.3)
+    window.skip_loops_check.setChecked(True)
+    window.ascii_check.setChecked(True)
+    window.force_check.setChecked(True)
+    args = window._build_optimize_arguments()
+    assert args is not None
+    assert args[0].endswith('scripts/optimize_map_package.sh')
+    joined = ' '.join(args)
+    assert 'run --package' in joined
+    assert '--voxel 0.2' in joined
+    assert '--eval-voxel 0.3' in joined
+    assert '--skip-loops' in joined and '--ascii' in joined and '--force' in joined
+
+
+def test_optimize_requires_package(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: None)
+    window.package_edit.setText('/nonexistent/pkg')
+    assert window._build_optimize_arguments() is None

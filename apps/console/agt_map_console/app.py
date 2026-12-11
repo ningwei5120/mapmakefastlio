@@ -1,16 +1,23 @@
-"""AGT Map Console：建图控制台（PyQt5），数据集回放建图的操作界面。
+"""AGT Map Console：建图与优化控制台（PyQt5）。
 
-从源仓库 `apps/agt_mapping_console`（commit 5f5b815）精简迁入：实时传感器
-模式不在本项目范围（规格书非目标），保留 rosbag2 回放建图入口。
+三种模式的操作界面，覆盖项目全部手动流程：
 
-窗口是已验证 CLI 管线（scripts/run_mapping.sh）的薄前端，绝不绕过 preflight、
-会话锁或 artifact 校验。
+1. **在线传感器建图（live）**：MID360 驱动 + FAST-LIVO2 LIO-only，边录原始
+   bag 边建图；按钮齐全（选择配置、开始/停止、结束采集服务调用、RViz、
+   PGO、雷达屏蔽、dry-run 预览）。
+2. **数据集建图（bag）**：rosbag2 回放建图（同上一版），含会话日志与状态。
+3. **离线优化（optimize）**：`map_package` → loops/PGO/BA/重建/评估证据包；
+   按钮齐全（运行/停止、查看指标、校验证据包、打开证据包）。
+
+窗口是已验证 CLI 管线（scripts/run_mapping.sh / scripts/optimize_map_package.sh）
+的薄前端，绝不绕过 preflight、会话锁或 artifact 校验。
 """
 from __future__ import annotations
 
 import json
 import os
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -69,8 +76,11 @@ QSplitter::handle { background: #2c3440; width: 4px; }
 ROS_NODE_PATTERNS = (
     'fastlivo_mapping', 'mapping_frontend_adapter_node', 'frontend_map_exporter',
     'mapping_wait_ready', 'mapping_export_verified', 'lidar_mask_node',
-    'pgo_backend_node', 'pgo_node', 'rosbag2_player', 'rviz2',
+    'mapping_live_supervisor', 'livox_ros_driver2_node', 'pgo_backend_node',
+    'pgo_node', 'rosbag2_player', 'ros2 bag record', 'rviz2',
 )
+
+FINISH_SERVICE = '/mapping/session/finish'
 
 
 def repository_root() -> Path:
@@ -130,9 +140,10 @@ class Console(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle('AGT Map Console')
-        self.setMinimumSize(980, 640)
-        self.resize(1240, 820)
+        self.setMinimumSize(1040, 700)
+        self.resize(1320, 880)
         self.process: QProcess | None = None
+        self.optimize_process: QProcess | None = None
         self.rviz_process: QProcess | None = None
         self._topic_proc: QProcess | None = None
         self.root = repository_root()
@@ -157,7 +168,7 @@ class Console(QMainWindow):
         titles = QVBoxLayout()
         title = QLabel('AGT Map Console')
         title.setObjectName('title')
-        subtitle = QLabel('rosbag2 数据集回放建图 · 可选 PGO · RViz 实时观看')
+        subtitle = QLabel('在线传感器建图 · 数据集回放建图 · 离线优化证据包')
         subtitle.setObjectName('subtitle')
         titles.addWidget(title)
         titles.addWidget(subtitle)
@@ -181,8 +192,10 @@ class Console(QMainWindow):
         left_layout.setSpacing(10)
         left_layout.addWidget(self._mode_group())
         left_layout.addWidget(self._output_group())
-        left_layout.addWidget(self._mask_group())
+        left_layout.addWidget(self._live_group())
         left_layout.addWidget(self._bag_group())
+        left_layout.addWidget(self._mask_group())
+        left_layout.addWidget(self._optimize_group())
         left_layout.addWidget(self._actions_group())
         left_layout.addStretch(1)
         left_scroll.setWidget(left_body)
@@ -198,9 +211,12 @@ class Console(QMainWindow):
         body.addWidget(right)
         body.setStretchFactor(0, 3)
         body.setStretchFactor(1, 2)
-        body.setSizes([700, 520])
+        body.setSizes([760, 560])
 
         controls = QHBoxLayout()
+        self.preview_button = QPushButton('预览计划（dry-run）')
+        self.preview_button.setObjectName('accent')
+        self.preview_button.clicked.connect(self._preview_plan)
         self.start_button = QPushButton('开始建图')
         self.start_button.setObjectName('start')
         self.start_button.clicked.connect(self._start)
@@ -208,30 +224,43 @@ class Console(QMainWindow):
         self.stop_button.setObjectName('stop')
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self._stop)
+        self.finish_button = QPushButton('结束录制（在线）')
+        self.finish_button.setObjectName('accent')
+        self.finish_button.setEnabled(False)
+        self.finish_button.clicked.connect(self._finish_live)
         self.open_output_button = QPushButton('打开输出目录')
         self.open_output_button.setObjectName('accent')
         self.open_output_button.clicked.connect(self._open_output)
+        controls.addWidget(self.preview_button, 1)
         controls.addWidget(self.start_button, 1)
         controls.addWidget(self.stop_button, 1)
+        controls.addWidget(self.finish_button, 1)
         controls.addWidget(self.open_output_button, 1)
         outer.addLayout(controls)
         self.rviz_process: QProcess | None = None
+        self._update_mode()
         self._update_status_bar()
 
     def _mode_group(self) -> QWidget:
-        group = QGroupBox('建图选项（rosbag2 数据集回放）')
+        group = QGroupBox('运行模式')
         layout = QVBoxLayout(group)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem('在线传感器建图（MID360 live）', 'live')
+        self.mode_combo.addItem('数据集建图（rosbag2 回放）', 'bag')
+        self.mode_combo.addItem('离线优化（map_package → 证据包）', 'optimize')
+        self.mode_combo.currentIndexChanged.connect(self._update_mode)
+        layout.addWidget(self.mode_combo)
         self.rviz_check = QCheckBox('建图时同时打开 RViz 实时观看')
         self.rviz_check.setChecked(True)
         layout.addWidget(self.rviz_check)
-        self.pgo_check = QCheckBox('启用 PGO 回环优化')
+        self.pgo_check = QCheckBox('启用 PGO 回环优化（需外部 PGO overlay）')
         self.pgo_check.toggled.connect(self._update_status_bar)
         layout.addWidget(self.pgo_check)
         return group
 
     def _output_group(self) -> QWidget:
-        group = QGroupBox('保存位置（建图输出）')
-        layout = QVBoxLayout(group)
+        self.output_group = QGroupBox('保存位置（建图输出）')
+        layout = QVBoxLayout(self.output_group)
         row = QHBoxLayout()
         self.output_edit = QLineEdit()
         self.output_edit.setPlaceholderText('留空自动生成时间戳目录；建好图保存在 <目录>/map_package')
@@ -240,15 +269,85 @@ class Console(QMainWindow):
         browse.clicked.connect(self._choose_output)
         row.addWidget(browse)
         layout.addLayout(row)
-        self.output_hint = QLabel('建图成果：<输出目录>/map_package（LIO）  ·  <输出目录>/pgo（PGO 优化）')
+        self.output_hint = QLabel('在线模式还会把原始 Livox 数据录制到 <输出目录>/raw_bag（可离线重放）。')
         self.output_hint.setObjectName('subtitle')
+        self.output_hint.setWordWrap(True)
         layout.addWidget(self.output_hint)
-        return group
+        return self.output_group
+
+    def _live_group(self) -> QWidget:
+        self.live_group = QGroupBox('在线传感器设置（livox_ros_driver2 MID360）')
+        layout = QVBoxLayout(self.live_group)
+        rows = QGridLayout()
+        rows.addWidget(QLabel('Livox 配置 JSON'), 0, 0)
+        self.livox_edit = QLineEdit()
+        self.livox_edit.setPlaceholderText('必填：MID360_config.json（含 host/lidar IP）')
+        rows.addWidget(self.livox_edit, 0, 1, 1, 2)
+        browse = QPushButton('选择配置')
+        browse.clicked.connect(self._choose_livox)
+        rows.addWidget(browse, 0, 3)
+        rows.addWidget(QLabel('设备标签'), 1, 0)
+        self.robot_combo = QComboBox()
+        self.robot_combo.addItem('bunker_v1（整车）', 'bunker_v1')
+        self.robot_combo.addItem('yhs_v1（仅传感器）', 'yhs_v1')
+        rows.addWidget(self.robot_combo, 1, 1)
+        rows.addWidget(QLabel('发布频率 Hz'), 2, 0)
+        self.freq_combo = QComboBox()
+        for freq in ('5', '10', '20', '50'):
+            self.freq_combo.addItem(freq, float(freq))
+        self.freq_combo.setCurrentText('10')
+        rows.addWidget(self.freq_combo, 2, 1)
+        rows.addWidget(QLabel('frame_id'), 3, 0)
+        self.frame_edit = QLineEdit('livox_frame')
+        rows.addWidget(self.frame_edit, 3, 1)
+        rows.addWidget(QLabel('自动结束（秒，0=手动）'), 4, 0)
+        self.duration_spin = QDoubleSpinBox()
+        self.duration_spin.setRange(0.0, 86400.0)
+        self.duration_spin.setValue(0.0)
+        rows.addWidget(self.duration_spin, 4, 1)
+        rows.addWidget(QLabel('IMU 停摆超时（秒，0=关闭）'), 5, 0)
+        self.stall_spin = QDoubleSpinBox()
+        self.stall_spin.setRange(0.0, 120.0)
+        self.stall_spin.setValue(5.0)
+        rows.addWidget(self.stall_spin, 5, 1)
+        rows.addWidget(QLabel('附加录制话题'), 6, 0)
+        self.record_topics_edit = QLineEdit()
+        self.record_topics_edit.setPlaceholderText('逗号分隔；雷达/IMU 始终录制')
+        rows.addWidget(self.record_topics_edit, 6, 1, 1, 2)
+        layout.addLayout(rows)
+        hint = QLabel('结束后自动关闭 raw_bag 并走与回放相同的 verified 导出流程；'
+                      '「结束录制」按钮或在 domain 89 调 /mapping/session/finish。')
+        hint.setObjectName('subtitle')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        return self.live_group
+
+    def _bag_group(self) -> QWidget:
+        self.bag_group = QGroupBox('数据集（rosbag2 回放）')
+        layout = QVBoxLayout(self.bag_group)
+        row = QHBoxLayout()
+        self.bag_edit = QLineEdit()
+        self.bag_edit.setPlaceholderText('选择包含 metadata.yaml 的 rosbag2 目录')
+        row.addWidget(self.bag_edit, 1)
+        browse = QPushButton('选择数据集')
+        browse.clicked.connect(self._choose_bag)
+        row.addWidget(browse)
+        layout.addLayout(row)
+        row2 = QHBoxLayout()
+        row2.addWidget(QLabel('回放速率'))
+        self.rate_spin = QDoubleSpinBox()
+        self.rate_spin.setRange(0.1, 4.0)
+        self.rate_spin.setSingleStep(0.1)
+        self.rate_spin.setValue(1.0)
+        row2.addWidget(self.rate_spin)
+        row2.addStretch(1)
+        layout.addLayout(row2)
+        return self.bag_group
 
     def _mask_group(self) -> QWidget:
-        group = QGroupBox('雷达遮挡屏蔽（车体/设备遮挡点云滤除）')
-        layout = QVBoxLayout(group)
-        self.mask_check = QCheckBox('启用屏蔽（只过滤 LIO 输入的点云，不改动回放数据）')
+        self.mask_group = QGroupBox('雷达遮挡屏蔽（车体/设备遮挡点云滤除，仅建图模式）')
+        layout = QVBoxLayout(self.mask_group)
+        self.mask_check = QCheckBox('启用屏蔽（只过滤 LIO 输入的点云，不改动回放/录制数据）')
         layout.addWidget(self.mask_check)
         grid = QGridLayout()
         grid.addWidget(QLabel('方位角°'), 0, 0)
@@ -285,7 +384,7 @@ class Console(QMainWindow):
         self.mask_preview = MaskPreview()
         row.addWidget(self.mask_preview)
         hint = QLabel('扇形示意 LIO 输入的屏蔽区域（方位/俯仰/距离），\n'
-                      '只影响送往前端的点云，不修改回放数据。')
+                      '只影响送往前端的点云，不修改回放/录制数据。')
         hint.setObjectName('subtitle')
         hint.setWordWrap(True)
         row.addWidget(hint, 1)
@@ -295,7 +394,7 @@ class Console(QMainWindow):
             widget.valueChanged.connect(self._update_mask_preview)
         self.mask_check.toggled.connect(self._update_mask_preview)
         self._update_mask_preview()
-        return group
+        return self.mask_group
 
     def _update_mask_preview(self):
         self.mask_preview.set_window({
@@ -304,27 +403,68 @@ class Console(QMainWindow):
             'range_max': self.r_max.value(),
         }, self.mask_check.isChecked())
 
-    def _bag_group(self) -> QWidget:
-        self.bag_group = QGroupBox('数据集（rosbag2）')
-        layout = QVBoxLayout(self.bag_group)
+    def _optimize_group(self) -> QWidget:
+        self.optimize_group = QGroupBox('离线优化（loops → PGO → BA → 重建 → 评估）')
+        layout = QVBoxLayout(self.optimize_group)
         row = QHBoxLayout()
-        self.bag_edit = QLineEdit()
-        self.bag_edit.setPlaceholderText('选择包含 metadata.yaml 的 rosbag2 目录')
-        row.addWidget(self.bag_edit, 1)
-        browse = QPushButton('选择数据集')
-        browse.clicked.connect(self._choose_bag)
+        self.package_edit = QLineEdit()
+        self.package_edit.setPlaceholderText('选择 map_package 目录（含 patches/ 与 poses.txt）')
+        row.addWidget(self.package_edit, 1)
+        browse = QPushButton('选择包')
+        browse.clicked.connect(self._choose_package)
         row.addWidget(browse)
         layout.addLayout(row)
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel('回放速率'))
-        self.rate_spin = QDoubleSpinBox()
-        self.rate_spin.setRange(0.1, 4.0)
-        self.rate_spin.setSingleStep(0.1)
-        self.rate_spin.setValue(1.0)
-        row2.addWidget(self.rate_spin)
-        row2.addStretch(1)
-        layout.addLayout(row2)
-        return self.bag_group
+        grid = QGridLayout()
+        grid.addWidget(QLabel('重建 voxel [m]'), 0, 0)
+        self.voxel_spin = QDoubleSpinBox()
+        self.voxel_spin.setRange(0.01, 1.0)
+        self.voxel_spin.setSingleStep(0.01)
+        self.voxel_spin.setValue(0.1)
+        grid.addWidget(self.voxel_spin, 0, 1)
+        grid.addWidget(QLabel('评估 voxel [m]'), 0, 2)
+        self.eval_voxel_spin = QDoubleSpinBox()
+        self.eval_voxel_spin.setRange(0.05, 2.0)
+        self.eval_voxel_spin.setSingleStep(0.05)
+        self.eval_voxel_spin.setValue(0.2)
+        grid.addWidget(self.eval_voxel_spin, 0, 3)
+        layout.addLayout(grid)
+        boxes = QHBoxLayout()
+        self.skip_loops_check = QCheckBox('跳过回环补检（--skip-loops）')
+        self.ascii_check = QCheckBox('同时导出 ascii PLY')
+        self.force_check = QCheckBox('覆盖已有证据包（--force）')
+        boxes.addWidget(self.skip_loops_check)
+        boxes.addWidget(self.ascii_check)
+        boxes.addWidget(self.force_check)
+        layout.addLayout(boxes)
+        buttons = QHBoxLayout()
+        self.optimize_start_button = QPushButton('运行优化')
+        self.optimize_start_button.setObjectName('start')
+        self.optimize_start_button.clicked.connect(self._start_optimize)
+        self.optimize_stop_button = QPushButton('停止优化')
+        self.optimize_stop_button.setObjectName('stop')
+        self.optimize_stop_button.setEnabled(False)
+        self.optimize_stop_button.clicked.connect(self._stop_optimize)
+        self.metrics_button = QPushButton('查看指标')
+        self.metrics_button.setObjectName('accent')
+        self.metrics_button.clicked.connect(self._show_metrics)
+        self.verify_button = QPushButton('校验证据包')
+        self.verify_button.setObjectName('accent')
+        self.verify_button.clicked.connect(self._verify_bundle)
+        self.open_bundle_button = QPushButton('打开证据包')
+        self.open_bundle_button.setObjectName('accent')
+        self.open_bundle_button.clicked.connect(self._open_bundle)
+        buttons.addWidget(self.optimize_start_button)
+        buttons.addWidget(self.optimize_stop_button)
+        buttons.addWidget(self.metrics_button)
+        buttons.addWidget(self.verify_button)
+        buttons.addWidget(self.open_bundle_button)
+        layout.addLayout(buttons)
+        hint = QLabel('产出 <map_package>/optimization/：hba_export、logs、maps、eval、'
+                      'manifest.yaml、checksums.sha256（可一键校验）。')
+        hint.setObjectName('subtitle')
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        return self.optimize_group
 
     def _actions_group(self) -> QWidget:
         group = QGroupBox('快捷操作')
@@ -367,16 +507,47 @@ class Console(QMainWindow):
         layout.addWidget(self.log, 1)
         return group
 
+    # ---------- mode ----------
+    def current_mode(self) -> str:
+        return self.mode_combo.currentData()
+
+    def _update_mode(self):
+        mode = self.current_mode()
+        self.live_group.setVisible(mode == 'live')
+        self.bag_group.setVisible(mode == 'bag')
+        self.optimize_group.setVisible(mode == 'optimize')
+        self.mask_group.setVisible(mode in ('live', 'bag'))
+        self.output_group.setVisible(mode in ('live', 'bag'))
+        self.rviz_check.setVisible(mode in ('live', 'bag'))
+        self.pgo_check.setVisible(mode in ('live', 'bag'))
+        self.preview_button.setVisible(mode in ('live', 'bag'))
+        self.start_button.setVisible(mode in ('live', 'bag'))
+        self.stop_button.setVisible(mode in ('live', 'bag'))
+        self.finish_button.setVisible(mode == 'live')
+        self.open_output_button.setVisible(mode in ('live', 'bag'))
+        self._update_status_bar()
+
     # ---------- behaviour ----------
     def _choose_output(self):
         path = QFileDialog.getExistingDirectory(self, '选择建图输出（保存）位置')
         if path:
             self.output_edit.setText(path)
 
+    def _choose_livox(self):
+        path, _ = QFileDialog.getOpenFileName(self, '选择 Livox MID360 配置', '',
+                                              'JSON (*.json)')
+        if path:
+            self.livox_edit.setText(path)
+
     def _choose_bag(self):
         path = QFileDialog.getExistingDirectory(self, '选择 rosbag2 数据集目录')
         if path:
             self.bag_edit.setText(path)
+
+    def _choose_package(self):
+        path = QFileDialog.getExistingDirectory(self, '选择 map_package 目录')
+        if path:
+            self.package_edit.setText(path)
 
     def _open_output(self):
         text = self.output_edit.text().strip()
@@ -384,6 +555,67 @@ class Console(QMainWindow):
             QMessageBox.information(self, '提示', '尚未设置输出目录；留空时由 CLI 自动生成时间戳目录。')
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(text))
+
+    def _bundle_dir(self) -> Path | None:
+        package = self.package_edit.text().strip()
+        if not package:
+            return None
+        return Path(package) / 'optimization'
+
+    def _open_bundle(self):
+        bundle = self._bundle_dir()
+        if bundle is None or not bundle.is_dir():
+            QMessageBox.information(self, '提示', '尚未运行优化：证据包目录不存在。')
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(bundle)))
+
+    def _show_metrics(self):
+        bundle = self._bundle_dir()
+        metrics_path = bundle / 'eval' / 'metrics.json' if bundle else None
+        if metrics_path is None or not metrics_path.is_file():
+            QMessageBox.information(self, '提示', '尚未生成 eval/metrics.json；先运行优化。')
+            return
+        try:
+            metrics = json.loads(metrics_path.read_text(encoding='utf-8'))
+            text = json.dumps(metrics, ensure_ascii=False, indent=2)
+            manifest_path = bundle / 'manifest.yaml'
+            if manifest_path.is_file():
+                summary = []
+                for line in manifest_path.read_text(encoding='utf-8').splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith(('loops:', 'error_before', 'error_after',
+                                            'total_seconds', 'patches:')):
+                        summary.append(stripped)
+                if summary:
+                    text = '\n'.join(summary) + '\n\n' + text
+        except (OSError, json.JSONDecodeError) as exc:
+            QMessageBox.critical(self, '错误', f'读取指标失败：{exc}')
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle('优化指标（eval/metrics.json）')
+        box.setText('voxel 统一口径的 MME / 厚度 / planar：')
+        box.setDetailedText(text)
+        box.exec_()
+
+    def _verify_bundle(self):
+        bundle = self._bundle_dir()
+        checksums = bundle / 'checksums.sha256' if bundle else None
+        if checksums is None or not checksums.is_file():
+            QMessageBox.information(self, '提示', '证据包不存在或缺少 checksums.sha256。')
+            return
+        try:
+            result = subprocess.run(['sha256sum', '-c', 'checksums.sha256', '--quiet'],
+                                    cwd=str(bundle), capture_output=True, text=True,
+                                    timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            QMessageBox.critical(self, '错误', f'校验失败：{exc}')
+            return
+        if result.returncode == 0:
+            QMessageBox.information(self, '校验通过', 'checksums.sha256 全部校验通过（SHA-256 一致）。')
+        else:
+            QMessageBox.critical(self, '校验失败',
+                                 (result.stdout + '\n' + result.stderr).strip() or
+                                 f'sha256sum 退出码 {result.returncode}')
 
     def _refresh_topics(self):
         self.topic_list.clear()
@@ -423,33 +655,96 @@ class Console(QMainWindow):
                 f'{self.el_min.value():g},{self.el_max.value():g},'
                 f'{self.r_min.value():g},{self.r_max.value():g}')
 
-    def _build_arguments(self) -> list[str] | None:
+    # ---------- argument builders (unit-testable) ----------
+    def _build_mapping_arguments(self, dry_run: bool = False) -> list[str] | None:
         script = self.root / 'scripts' / 'run_mapping.sh'
         if not script.is_file():
             QMessageBox.critical(self, '错误', f'找不到启动脚本：{script}')
             return None
         args = [str(script)]
-        bag = self.bag_edit.text().strip()
-        if not bag or not Path(bag).is_dir():
-            QMessageBox.warning(self, '提示', '请先选择数据集目录（包含 metadata.yaml）')
-            return None
-        args.append(bag)
-        output = self.output_edit.text().strip()
-        if output:
-            args.append(output)
-        args.append('--setup')
-        args.append(setup_script(self.root))
+        mode = self.current_mode()
+        if mode == 'live':
+            config = self.livox_edit.text().strip()
+            if not config or not Path(config).is_file():
+                QMessageBox.warning(self, '提示',
+                                    '在线模式需要先选择 Livox MID360 配置 JSON。')
+                return None
+            args.append('--live')
+            output = self.output_edit.text().strip()
+            if output:
+                args.append(output)
+            args.extend(['--livox-config', config])
+            args.extend(['--robot', self.robot_combo.currentData()])
+            args.extend(['--publish-freq', f'{self.freq_combo.currentData():g}'])
+            args.extend(['--frame-id', self.frame_edit.text().strip() or 'livox_frame'])
+            args.extend(['--duration', f'{self.duration_spin.value():g}'])
+            args.extend(['--sensor-stall-seconds', f'{self.stall_spin.value():g}'])
+            topics = self.record_topics_edit.text().strip()
+            if topics:
+                args.extend(['--record-topics', topics])
+        else:
+            bag = self.bag_edit.text().strip()
+            if not bag or not Path(bag).is_dir():
+                QMessageBox.warning(self, '提示', '请先选择数据集目录（包含 metadata.yaml）')
+                return None
+            args.append(bag)
+            output = self.output_edit.text().strip()
+            if output:
+                args.append(output)
+            args.extend(['--rate', f'{self.rate_spin.value():g}'])
+        args.extend(['--setup', setup_script(self.root)])
         args.append('--rviz' if self.rviz_check.isChecked() else '--no-rviz')
         args.append('--pgo' if self.pgo_check.isChecked() else '--no-pgo')
-        args.extend(['--rate', str(self.rate_spin.value())])
         if self.mask_check.isChecked():
             args.extend(['--lidar-mask', self._mask_argument()])
+        if dry_run:
+            args.append('--dry-run')
         return args
+
+    def _build_optimize_arguments(self) -> list[str] | None:
+        script = self.root / 'scripts' / 'optimize_map_package.sh'
+        if not script.is_file():
+            QMessageBox.critical(self, '错误', f'找不到脚本：{script}')
+            return None
+        package = self.package_edit.text().strip()
+        if not package or not (Path(package) / 'patches').is_dir():
+            QMessageBox.warning(self, '提示', '请先选择有效的 map_package 目录（含 patches/）。')
+            return None
+        args = [str(script), 'run', '--package', package]
+        args.extend(['--voxel', f'{self.voxel_spin.value():g}'])
+        args.extend(['--eval-voxel', f'{self.eval_voxel_spin.value():g}'])
+        if self.skip_loops_check.isChecked():
+            args.append('--skip-loops')
+        if self.ascii_check.isChecked():
+            args.append('--ascii')
+        if self.force_check.isChecked():
+            args.append('--force')
+        return args
+
+    # ---------- mapping process ----------
+    def _preview_plan(self):
+        args = self._build_mapping_arguments(dry_run=True)
+        if args is None:
+            return
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            QMessageBox.critical(self, '错误', f'dry-run 执行失败：{exc}')
+            return
+        if result.returncode != 0:
+            QMessageBox.critical(self, 'dry-run 失败', result.stderr.strip() or
+                                 f'退出码 {result.returncode}')
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle('建图计划（dry-run，不启动任何节点）')
+        box.setText('命令：' + shlex.join(args))
+        box.setDetailedText(result.stdout)
+        box.exec_()
 
     def _start(self):
         if self.process is not None:
             return
-        args = self._build_arguments()
+        args = self._build_mapping_arguments()
         if args is None:
             return
         self.log.append(f'$ {shlex.join(args)}')
@@ -461,11 +756,25 @@ class Console(QMainWindow):
         self.process.start('bash', ['-lc', shlex.join(args)])
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self.finish_button.setEnabled(self.current_mode() == 'live')
 
     def _stop(self):
         if self.process is not None:
             self.process.terminate()
             self.state_label.setText('正在停止')
+
+    def _finish_live(self):
+        command = (f'ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1 ros2 service call '
+                   f'{FINISH_SERVICE} std_srvs/srv/Trigger "{{}}"')
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.start('bash', ['-lc',
+                            f'source /opt/ros/humble/setup.bash && source '
+                            f'"{setup_script(self.root)}" && {command}'])
+        proc.finished.connect(lambda code, status: self.log.append(
+            f'\n[结束录制服务] exit={code}\n'
+            + bytes(proc.readAllStandardOutput()).decode(errors='replace')))
+        self.log.append('请求结束在线录制（/mapping/session/finish）…')
 
     def _toggle_rviz(self):
         if self.rviz_process is not None and self.rviz_process.state() != QProcess.NotRunning:
@@ -501,7 +810,6 @@ class Console(QMainWindow):
             self.rviz_process.terminate()
         for pattern in ROS_NODE_PATTERNS:
             QProcess.execute('pkill', ['-f', pattern])
-        # rosbag2 player/record become 'ros2 bag ...' processes; the patterns above cover both.
         self.log.append('已清理本机映射相关 ROS 节点')
         self.state_label.setText('空闲')
 
@@ -516,19 +824,68 @@ class Console(QMainWindow):
         self.process = None
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
+        self.finish_button.setEnabled(False)
         self.state_label.setText('空闲')
 
+    # ---------- optimize process ----------
+    def _start_optimize(self):
+        if self.optimize_process is not None:
+            return
+        args = self._build_optimize_arguments()
+        if args is None:
+            return
+        self.log.append(f'\n$ {shlex.join(args)}')
+        self.state_label.setText('优化中')
+        self.optimize_process = QProcess(self)
+        self.optimize_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.optimize_process.readyReadStandardOutput.connect(self._read_optimize_output)
+        self.optimize_process.finished.connect(self._optimize_finished)
+        self.optimize_process.start('bash', ['-lc', shlex.join(args)])
+        self.optimize_start_button.setEnabled(False)
+        self.optimize_stop_button.setEnabled(True)
+
+    def _stop_optimize(self):
+        if self.optimize_process is not None:
+            self.optimize_process.terminate()
+            self.state_label.setText('正在停止优化')
+
+    def _read_optimize_output(self):
+        data = bytes(self.optimize_process.readAllStandardOutput()).decode(errors='replace')
+        self.log.moveCursor(self.log.textCursor().End)
+        self.log.insertPlainText(data)
+        self.log.moveCursor(self.log.textCursor().End)
+
+    def _optimize_finished(self, code, _status):
+        self.log.append(f'\n[优化进程结束，退出码 {code}]')
+        self.optimize_process = None
+        self.optimize_start_button.setEnabled(True)
+        self.optimize_stop_button.setEnabled(False)
+        metrics = self._bundle_dir()
+        metrics = metrics / 'eval' / 'metrics.json' if metrics else None
+        if code == 0 and metrics is not None and metrics.is_file():
+            self.state_label.setText('优化完成')
+            self.stage_label.setText(f'优化完成 · {metrics}')
+        else:
+            self.state_label.setText('优化失败' if code != 0 else '空闲')
+
+    # ---------- shared status ----------
     def _update_status_bar(self):
+        mode = {'live': '在线建图', 'bag': '数据集建图', 'optimize': '离线优化'}[self.current_mode()]
         output = self.output_edit.text().strip() or '自动时间戳目录'
         pgo = 'PGO 开' if self.pgo_check.isChecked() else 'PGO 关'
         rviz = ('RViz 开' if self.rviz_process is not None
                 and self.rviz_process.state() != QProcess.NotRunning else 'RViz 关')
         mask = ('屏蔽开' if self.mask_check.isChecked() else '屏蔽关')
-        self.statusBar().showMessage(f'数据集 | {pgo} | {rviz} | {mask} | 输出: {output}')
+        if self.current_mode() == 'optimize':
+            package = self.package_edit.text().strip() or '未选择包'
+            self.statusBar().showMessage(f'{mode} | 包: {package}')
+        else:
+            self.statusBar().showMessage(
+                f'{mode} | {pgo} | {rviz} | {mask} | 输出: {output}')
 
     def _poll_session(self):
         output = self.output_edit.text().strip()
-        if not output:
+        if not output or self.current_mode() == 'optimize':
             return
         session = Path(output) / 'session.json'
         if not session.is_file():
@@ -541,7 +898,8 @@ class Console(QMainWindow):
         message = record.get('message', '')
         self.state_label.setText(status)
         self.stage_label.setText(f'{status} · {message}' if message else status)
-        self.statusBar().showMessage(f'会话状态: {status} · {message[:60]}' + ('' if message else ''))
+        self.statusBar().showMessage(f'会话状态: {status} · {message[:60]}'
+                                     + ('' if message else ''))
 
 
 def main(args=None):
@@ -549,8 +907,6 @@ def main(args=None):
     app.setStyle('Fusion')
     app.setStyleSheet(STYLE)
     window = Console()
-    window.setWindowFlags(Qt.Window | Qt.WindowMinMaxButtonsHint |
-                          Qt.WindowCloseButtonHint | Qt.WindowTitleHint)
     window.showMaximized()
     return app.exec_()
 

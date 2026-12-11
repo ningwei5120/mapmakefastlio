@@ -12,6 +12,10 @@ import shlex
 import sys
 
 from pipeline.mapping.preflight import PreflightError, check_output, inspect_bag, validate_number
+from pipeline.mapping.live_source import (
+    DEFAULT_FRAME_ID, DEFAULT_IMU_TOPIC, DEFAULT_LIDAR_TOPIC,
+    host_interface_hint, inspect_live_config,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -70,6 +74,26 @@ def parser():
     result.add_argument('--lidar-mask', default='',
                         help='Occluder mask for the LIO input: '
                              'az_min,az_max,el_min,el_max,r_min,r_max (degrees/metres)')
+    live = result.add_argument_group('live MID360 mode（在线传感器）')
+    live.add_argument('--live', action='store_true',
+                      help='Map from a connected MID360 instead of a bag; always records '
+                           'a raw bag under <output>/raw_bag. Finish with the console button '
+                           'or: ros2 service call /mapping/session/finish std_srvs/srv/Trigger "{}"')
+    live.add_argument('--robot', choices=('bunker_v1', 'yhs_v1'), default='bunker_v1',
+                      help='sensor owner label; both use the single MID360 driver path')
+    live.add_argument('--livox-config',
+                      help='livox_ros_driver2 MID360 JSON (required for --live)')
+    live.add_argument('--publish-freq', type=float, default=10.0,
+                      help='Livox publish frequency Hz (5/10/20/50)')
+    live.add_argument('--frame-id', default=DEFAULT_FRAME_ID, help='Livox driver frame_id')
+    live.add_argument('--duration', type=float, default=0.0,
+                      help='Stop capture automatically after N seconds (0 = manual finish)')
+    live.add_argument('--sensor-stall-seconds', type=float, default=5.0,
+                      help='Abort (no export) when no IMU samples arrive for this long; '
+                           '0 disables')
+    live.add_argument('--record-topics', default='',
+                      help='Comma-separated extra ROS topics recorded into '
+                           '<output>/raw_bag (lidar/IMU always recorded)')
     return result
 
 
@@ -136,8 +160,6 @@ def main(argv=None):
             raise PreflightError('--export-timeout must exceed --drain-seconds')
         if not 0 <= args.domain_id <= 101:
             raise PreflightError('--domain-id must be between 0 and 101')
-        if not args.bag:
-            raise PreflightError('a rosbag2 directory is required')
         if args.setup:
             setup = Path(args.setup).expanduser().resolve()
         else:
@@ -146,6 +168,82 @@ def main(argv=None):
         start_rviz = args.rviz if args.rviz is not None else bool(
             os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))
         environment = {'ROS_DOMAIN_ID': str(args.domain_id), 'ROS_LOCALHOST_ONLY': '1'}
+        if args.live:
+            if args.bag and not args.output:
+                # `--live OUTPUT` 是自然写法：位置参数即输出目录。
+                args.bag, args.output = None, args.bag
+            if args.bag:
+                raise PreflightError('--live does not take a bag; the sensor is the input')
+            if args.start_paused or args.manual_export:
+                raise PreflightError('--start-paused/--manual-export apply to bag replay only')
+            if not args.livox_config:
+                raise PreflightError('--live requires --livox-config <MID360 JSON>')
+            for name in ('duration', 'sensor_stall_seconds'):
+                setattr(args, name,
+                        validate_number(getattr(args, name), name, allow_zero=True))
+            lidar_topic = DEFAULT_LIDAR_TOPIC if args.lidar_topic == 'auto' \
+                else args.lidar_topic
+            imu_topic = DEFAULT_IMU_TOPIC if args.imu_topic == 'auto' else args.imu_topic
+            source = inspect_live_config(args.livox_config, lidar_topic, imu_topic,
+                                         args.publish_freq)
+            default = repository / 'runs' / (
+                'live_mid360_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+            output = check_output(args.output or default, source.path)
+            parameters = {
+                'livox_config': str(source.path), 'output_dir': str(output),
+                'robot': args.robot, 'lidar_topic': source.lidar_topic,
+                'imu_topic': source.imu_topic, 'publish_freq': source.publish_freq,
+                'frame_id': args.frame_id, 'duration_seconds': args.duration,
+                'sensor_stall_seconds': args.sensor_stall_seconds,
+                'record_topics': args.record_topics or '',
+                'reference_mode': 'frontend', 'mapping_backend': selected_backend,
+                'backend_profile_source_sha256': args.backend_profile_source_sha256,
+                'start_rviz': start_rviz, 'keep_open': args.keep_open,
+                'startup_timeout': args.startup_timeout,
+                'export_timeout': args.export_timeout,
+                'drain_seconds': args.drain_seconds,
+                'pgo_enabled': bool(args.pgo),
+            }
+            if args.pgo_config:
+                parameters['pgo_config'] = str(Path(args.pgo_config).expanduser().resolve())
+            if args.backend_profile:
+                parameters['backend_profile'] = str(
+                    Path(args.backend_profile).expanduser().resolve())
+            if args.lidar_mask.strip():
+                parameters['lidar_mask'] = args.lidar_mask.strip()
+            command = ['ros2', 'launch', 'agt_map_mapping',
+                       'mapping_live_mid360.launch.py']
+            command += [f'{key}:={str(value).lower() if isinstance(value, bool) else value}'
+                        for key, value in parameters.items()]
+            plan = {
+                'mode': 'dry-run' if args.dry_run else 'live',
+                'robot': args.robot, 'mapping_backend': selected_backend,
+                'livox_config': str(source.path), 'host_ip': source.host_ip,
+                'lidar_ip': source.lidar_ip, 'lidar_topic': source.lidar_topic,
+                'imu_topic': source.imu_topic, 'publish_freq': source.publish_freq,
+                'raw_bag': str(output / 'raw_bag'), 'output': str(output),
+                'overlay': str(setup), 'ros_setup': str(ros_setup),
+                'backend_overlay': str(backend_setup),
+                'environment': environment, 'command': command,
+                'network_hint': host_interface_hint(source.host_ip),
+                'runtime_checked': False,
+            }
+            if args.dry_run:
+                print(json.dumps(plan, ensure_ascii=False, indent=2))
+                return 0
+            _require_environment(ros_setup, backend_setup, setup)
+            print(f'Live MID360: host {source.host_ip} <- lidar {source.lidar_ip} '
+                  f'({source.path})')
+            print(f'Topics: {source.lidar_topic}, {source.imu_topic}')
+            print(f'Output: {output}\nRaw bag: {output / "raw_bag"}')
+            print(f'Overlay: {setup}\nIsolated local ROS domain: {args.domain_id}')
+            print('Finish the capture in the SAME domain:')
+            print(f'ROS_DOMAIN_ID={args.domain_id} ROS_LOCALHOST_ONLY=1 ros2 service call '
+                  '/mapping/session/finish std_srvs/srv/Trigger "{}"')
+            print('Launch: ' + shlex.join(command), flush=True)
+            _launch(repository, ros_setup, backend_setup, setup, command, environment)
+        if not args.bag:
+            raise PreflightError('a rosbag2 directory is required (or use --live)')
         bag = inspect_bag(args.bag, args.lidar_topic, args.imu_topic)
         default = repository / 'runs' / (
             bag.path.name + '_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))

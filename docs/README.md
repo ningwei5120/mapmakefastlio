@@ -72,15 +72,42 @@ bash scripts/run_complete_mapping.sh <bag> <output> <mapping 选项...> [--skip-
 
 ```bash
 bash scripts/map_studio.sh --package "<...>/map_package"   # MapStudio（PCL/Qt5 查看器）
-bash scripts/mapping_console.sh                            # 建图控制台（PyQt5，需 DISPLAY）
+bash scripts/mapping_console.sh                            # 建图/优化控制台（PyQt5，需 DISPLAY）
 ```
 
 - MapStudio：`--package` 打开 map_package（`map_viewer -k/--package`）；PCD/PLY 浏览。
   CloudCompare 2.11.3（`cloudcompare`）原生支持 PLY、不支持 PCD；如需在
   CloudCompare 中查看，可用优化器的 `--ascii` 生成 `*_ascii.ply`，或先转换格式。
-- 控制台：选择 rosbag2 目录 → 开始建图；调用 `scripts/run_mapping.sh`，
-  不绕过 preflight/会话锁/校验；实时传感器模式不在本项目范围。
-  注意：控制台目前只覆盖建图链路，离线优化仍通过 CLI（`scripts/optimize_map_package.sh`）执行。
+
+### 建图/优化控制台（三种模式，全部按钮）
+
+模式下拉切换：**在线传感器建图（live）** / **数据集建图（bag）** / **离线优化（optimize）**。
+
+通用按钮：
+
+| 按钮 | 作用 |
+|---|---|
+| 预览计划（dry-run） | 调用 CLI `--dry-run`，弹窗显示完整命令与计划 JSON，不启动任何节点 |
+| 开始建图 / 停止 | 启动/中止 `scripts/run_mapping.sh` 会话（独立 ROS domain 89） |
+| 结束录制（在线） | 在线模式专用，调用 `/mapping/session/finish` 关闭 raw_bag 并自动导出 |
+| 打开输出目录 | 打开建图输出目录 |
+| 刷新话题 | 查询 domain 89 的话题列表（只读视图） |
+| 打开 RViz / 关闭 RViz | 以 domain 89 启动/关闭 RViz（显示建图话题） |
+| 关闭所有 ROS 节点 | 清理本机映射相关进程（含 rosbag2、驱动、RViz） |
+
+在线传感器模式控件：Livox 配置 JSON（选择配置）、设备标签（bunker_v1/yhs_v1）、
+发布频率（5/10/20/50 Hz）、frame_id、自动结束秒数（0=手动）、IMU 停摆超时、
+附加录制话题（雷达/IMU 始终录制）。原始 bag 始终写入 `<输出>/raw_bag`。
+
+数据集模式控件：数据集目录（选择数据集）、回放速率。
+
+共用：输出目录、RViz 勾选、PGO 勾选、雷达遮挡屏蔽（方位/俯仰/距离 + 扇形预览）。
+
+离线优化模式控件与按钮：map_package 目录（选择包）、重建/评估 voxel、
+跳过回环补检、同时导出 ascii、覆盖已有证据包；**运行优化 / 停止优化 /
+查看指标 / 校验证据包 / 打开证据包**。完成后状态栏显示"优化完成"，
+「查看指标」展示 `eval/metrics.json`，「校验证据包」执行
+`sha256sum -c checksums.sha256` 并报告结果。
 
 ## 6. 已验证基线（回归对照用，见规格书 §8.4）
 
