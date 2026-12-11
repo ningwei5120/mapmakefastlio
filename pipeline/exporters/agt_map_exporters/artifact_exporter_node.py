@@ -1,0 +1,90 @@
+"""Keyframe/状态导出节点（源 exporters/agt_mapping_exporter/exporter_node.py，commit 5f5b815）。
+
+ArtifactWriter 与 KeyframeArray 消息迁入本仓库 contracts / agt_map_backend_api。
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+
+def _pose_record(pose) -> dict:
+    return {
+        'stamp': {'sec': pose.header.stamp.sec, 'nanosec': pose.header.stamp.nanosec},
+        'position': {'x': pose.pose.position.x, 'y': pose.pose.position.y,
+                     'z': pose.pose.position.z},
+        'orientation': {'w': pose.pose.orientation.w, 'x': pose.pose.orientation.x,
+                        'y': pose.pose.orientation.y, 'z': pose.pose.orientation.z},
+    }
+
+
+def _keyframe_record(keyframe) -> dict:
+    return {
+        'stamp': {'sec': keyframe.stamp.sec, 'nanosec': keyframe.stamp.nanosec},
+        'position': {'x': keyframe.pose.position.x, 'y': keyframe.pose.position.y,
+                     'z': keyframe.pose.position.z},
+        'orientation': {'w': keyframe.pose.orientation.w, 'x': keyframe.pose.orientation.x,
+                        'y': keyframe.pose.orientation.y, 'z': keyframe.pose.orientation.z},
+        'cloud_reference': keyframe.cloud_reference,
+    }
+
+
+def main(args=None):
+    import rclpy
+    from geometry_msgs.msg import PoseStamped
+    from rclpy.node import Node
+    from rclpy.executors import ExternalShutdownException
+    from std_msgs.msg import String
+
+    from contracts.map_package import ArtifactWriter
+    from agt_map_backend_api.msg import KeyframeArray
+
+    class MappingArtifactExporter(Node):
+        def __init__(self):
+            super().__init__('mapping_artifact_exporter')
+            self.declare_parameter('output_dir', 'output')
+            legacy_calibration = self.declare_parameter('calibration_file', '').value
+            if legacy_calibration:
+                raise ValueError('legacy calibration_file is retired; use the FAST-LIVO2 '
+                                 'backend_profile and frontend_map_exporter')
+            self.declare_parameter('keyframes_topic', '/mapping/backend/keyframes')
+            self.declare_parameter('map_pose_topic', '/mapping/backend/map_pose')
+            self.declare_parameter('status_topic', '/mapping/backend/status')
+            self.keyframes: list[dict] = []
+            self.map_pose: dict | None = None
+            self.backend_status = 'waiting_for_backend'
+            self.create_subscription(KeyframeArray,
+                                     self.get_parameter('keyframes_topic').value,
+                                     self._keyframes, 10)
+            self.create_subscription(PoseStamped,
+                                     self.get_parameter('map_pose_topic').value,
+                                     self._map_pose, 20)
+            self.create_subscription(String, self.get_parameter('status_topic').value,
+                                     self._status, 10)
+
+        def _keyframes(self, message):
+            self.keyframes = [_keyframe_record(keyframe) for keyframe in message.keyframes]
+
+        def _map_pose(self, message):
+            self.map_pose = _pose_record(message)
+
+        def _status(self, message):
+            self.backend_status = message.data
+            if '"optimized":true' in message.data:
+                source = message.data.split('"artifact_source":"', 1)[1].split('"', 1)[0]
+                root = ArtifactWriter(Path(self.get_parameter('output_dir').value)) \
+                    .write_optimized_pgo(source)
+                self.get_logger().info(f'Wrote mapping artifact: {root}')
+
+    rclpy.init(args=args)
+    node = None
+    try:
+        node = MappingArtifactExporter()
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        # 已验证会话以 SIGINT 关闭节点；这是正常收尾，不是导出失败。
+        pass
+    finally:
+        if node is not None:
+            node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()

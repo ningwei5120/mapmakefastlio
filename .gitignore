@@ -1,0 +1,14 @@
+# colcon / pip 构建产物
+/build/
+/install/
+/log/
+/*.egg-info/
+__pycache__/
+*.pyc
+
+# 运行输出与临时
+/runs/
+
+# 编辑器
+.vscode/
+.idea/

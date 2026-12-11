@@ -1,0 +1,118 @@
+# AGT Map — 用户手册（建图 / 优化 / UI 三入口）
+
+> 本项目是 AGT LIO–PGO Mapping 的独立重构部署：rosbag(MID360) → verified source
+> `map_package`（建图），`map_package` → export → 回环补检 → PGO → 点面 BA →
+> 稠密重建 → 定量评估并归档证据包（离线优化）。算法本体（FAST-LIVO2、HBA、
+> 稠密重建、评估）全部外部化，本项目只做编排与契约校验。
+
+## 1. 环境与初始构建
+
+- Ubuntu 22.04 + ROS 2 Humble（`/opt/ros/humble/setup.bash`），python3 + numpy + PyYAML，colcon。
+- 外部工具链：
+  - FAST-LIVO2 overlay：`external/fastlivo2/`（setup.bash 依次 source
+    `~/aicode/mapping/install` 与 `~/aicode/mapmake/install`，只读引用；
+    可用 `AGT_FASTLIVO2_OVERLAY` / `AGT_ADAPTER_OVERLAY` 覆盖，见其 README）。
+  - HBA toolkit：`external/hba_toolkit/HBA`（软链 `~/aicode/HBA`；可用
+    `AGT_HBA_TOOLKIT` 覆盖）。
+
+```bash
+# 一次性初始化
+pip install -e .                      # 安装 contracts / pipeline（纯 Python）
+bash scripts/build_workspace.sh       # colcon build（interfaces/导出节点/launch/控制台/studio）
+source install/setup.bash
+```
+
+测试（注意 anysio 插件兼容问题，必须带 `-p no:anyio`）：
+
+```bash
+python3 -m pytest tests/unit tests/contract pipeline/optimization/test \
+  tests/e2e/test_synthetic_optimize.py -p no:anyio -p no:cacheprovider -q
+```
+
+## 2. 建图入口（rosbag → map_package）
+
+```bash
+bash scripts/run_mapping.sh <rosbag2目录> [输出目录] --rate 2.0 \
+  --setup "$PWD/install/setup.bash" \
+  --backend-profile "$PWD/configs/backends/fast_livo2_lio.yaml" \
+  [--no-pgo] [--no-rviz] [--dry-run]
+```
+
+- bag 为只读输入；输出目录必须为新/空目录，绝不覆盖。
+- 自动识别两种来源：`livox CustomMsg + Imu`（LIO 前端）与
+  `PointCloud2 + Odometry`（`lio_odom` 回放直通，帧数容差建议 ±2%）。
+- `--dry-run` 输出与源仓库同格式的 JSON 计划（无需 ROS）。
+- 成功标志：`<输出>/map_package/` 通过 `contracts.map_package.verify_map_package`
+  （`checksums.sha256` 存在且全部通过），`session.json` 状态 `completed`。
+- 会话运行在独立 ROS domain（默认 89，`ROS_LOCALHOST_ONLY=1`），不干扰机器人。
+
+## 3. 优化入口（map_package → 证据包）
+
+```bash
+bash scripts/optimize_map_package.sh run \
+  --package "<...>/map_package" [--ascii] [--skip-loops] [--force] \
+  [--toolkit ~/aicode/HBA] [--voxel 0.1] [--eval-voxel 0.2]
+```
+
+- 产出 `<map_package>/optimization/`：`config.yaml`、`hba_export/`、`logs/`、
+  `maps/global_map_refined.ply`、`eval/metrics.{txt,json}`、`manifest.yaml`、
+  `checksums.sha256`、`README.md`（布局见规格书 §4.3）。
+- `--skip-loops` 会写空 `loops.jsonl`（否则 pgo 失败）。
+- `checksums.sha256` 覆盖除自身外的全部文件（行数 = 文件数 − 1），可
+  `sha256sum -c checksums.sha256` 自校验。
+
+## 4. 全流程入口
+
+```bash
+bash scripts/run_complete_mapping.sh <bag> <output> <mapping 选项...> [--skip-optimization]
+# 优化参数经环境变量传递：AGT_OPT_ARGS="--ascii"
+```
+
+## 5. UI 入口
+
+```bash
+bash scripts/map_studio.sh --package "<...>/map_package"   # MapStudio（PCL/Qt5 查看器）
+bash scripts/mapping_console.sh                            # 建图控制台（PyQt5，需 DISPLAY）
+```
+
+- MapStudio：打开 map_package（PLY/PCD）浏览；CloudCompare 2.11.3
+  （`cloudcompare`）原生支持 PLY、不支持 PCD，可用 `--chars` 导出 ascii 或先转换。
+- 控制台：选择 rosbag2 目录 → 开始建图；调用 `scripts/run_mapping.sh`，
+  不绕过 preflight/会话锁/校验；实时传感器模式不在本项目范围。
+
+## 6. 已验证基线（回归对照用，见规格书 §8.4）
+
+参考包 `/media/hong/My Passport/data/2/mapmake_run2/map_package`（1433 帧）：
+
+| 指标 | 基线 |
+|---|---|
+| 回环 | 39 accepted（663 verified） |
+| PGO | 5924.73 → 585.363 |
+| BA | 239 窗口 × 2 层 |
+| 评估（voxel 0.2）基线/精化 | MME -1.561/-1.358，厚 4.27/4.43 cm，planar 0.13/0.10 |
+
+## 7. 已知坑（务必注意）
+
+1. `~/aicode/mapmake`、`~/aicode/HBA`、`~/aicode/mapping` 均为只读引用，不得修改。
+2. profile 中所有路径相对 profile 文件所在目录解析；`source_files_sha256`
+   兜底无 git 历史的来源固定；`config_sha256` 必须与实际原生配置哈希一致。
+3. float32 校验用尺度相关容差 `tol = max(5e-6, 4·ulp_f32(max|coord|))`
+   （1433 帧包实测最大重投影偏差 1.47e-5 m，不是几何错误）。
+4. pytest 必须 `-p no:anyio`。
+5. 回放 ≥2× 时 QoS 可能丢帧；lio_odom 帧数建议 ±2% 容差。
+6. `--skip-loops` 必须产生空 `loops.jsonl`。
+7. 外置盘 `/media/hong/My Passport/data/2` 未挂载时，真实数据测试一律 BLOCKED。
+8. 本机为 Wayland+GNOME：Qt 应用直接跑在 `DISPLAY=:0`（XWayland）即可；
+   `QT_QPA_PLATFORM=wayland` 可切换原生 Wayland。
+
+## 8. 入口脚本一览
+
+| 脚本 | 用途 |
+|---|---|
+| `scripts/run_mapping.sh` | 建图（bag → map_package） |
+| `scripts/optimize_map_package.sh` | 离线优化（map_package → 证据包） |
+| `scripts/run_complete_mapping.sh` | 全流程（建图 + 优化） |
+| `scripts/map_studio.sh` | UI：MapStudio 查看器 |
+| `scripts/mapping_console.sh` | UI：建图控制台 |
+| `scripts/build_workspace.sh` | colcon 构建工作区 overlay |
+| `scripts/mapping_launch_env.sh` | launch 环境（ROS/外部 overlay/本仓库 overlay 顺序 source） |

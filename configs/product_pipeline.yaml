@@ -1,0 +1,17 @@
+# 默认后端与处理器开关（operator 配置，不是权威地图/机器人/标定清单）。
+# 选中的 profile 仍由 contracts/backend_profile.py 校验钉死。
+schema_version: 1
+sensor:
+  id: mid360_custom
+  lidar_topic: auto
+  imu_topic: auto
+frontend:
+  backend_id: fast_livo2_lio
+processors:
+  occupancy_review: manual
+  relocalization_study: manual
+  spatial_confidence: disabled
+  terrain_traversability: disabled
+  dynamic_cleanup_3d: disabled
+  route_authoring: disabled
+  formal_publish: disabled

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=60"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agt-map"
+version = "0.1.0"
+description = "AGT LIO-PGO Mapping: map_package 契约、离线优化编排与建图前置检查（纯 Python 可安装层）"
+requires-python = ">=3.8"
+dependencies = ["numpy", "PyYAML"]
+
+[tool.setuptools]
+packages = ["contracts", "pipeline", "pipeline.mapping", "pipeline.optimization"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "pipeline/optimization/test"]
