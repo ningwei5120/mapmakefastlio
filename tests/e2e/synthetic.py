@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from contracts.map_package import write_map_package
+from contracts.map_package import verify_map_package, write_map_package
 
 
 def _yaw_quaternion_xyzw(yaw: float) -> list[float]:
@@ -85,7 +85,9 @@ def build_synthetic_package(root: str | Path, keyframes: int = 130,
         'reference': {'same_session': True, 'absolute_ground_truth': False,
                       'source': 'synthetic_test_fixture'},
     }
-    return write_map_package(package, records, provenance)['keyframes'] and package
+    write_map_package(package, records, provenance)
+    verify_map_package(package)
+    return package
 
 
 if __name__ == '__main__':

@@ -68,17 +68,16 @@ QSplitter::handle { background: #2c3440; width: 4px; }
 # Known processes started by a mapping session; used by the cleanup button.
 ROS_NODE_PATTERNS = (
     'fastlivo_mapping', 'mapping_frontend_adapter_node', 'frontend_map_exporter',
-    'mapping_wait_ready', 'mapping_export_verified', 'mapping_live_supervisor',
-    'pgo_backend_node', 'pgo_node', 'lidar_mask_node', 'mid360_adapter_node',
-    'rosbag2_player', 'ros2 bag record', 'mapping_imu_accel_scaler',
-    'agt_mapping_rviz', 'rviz2',
+    'mapping_wait_ready', 'mapping_export_verified', 'lidar_mask_node',
+    'pgo_backend_node', 'pgo_node', 'rosbag2_player', 'rviz2',
 )
 
 
 def repository_root() -> Path:
-    env = os.environ.get('AGT_MAPPING_REPOSITORY')
-    if env:
-        return Path(env).resolve()
+    for name in ('AGT_MAP_REPOSITORY', 'AGT_MAPPING_REPOSITORY'):
+        env = os.environ.get(name)
+        if env:
+            return Path(env).resolve()
     return Path(__file__).resolve().parents[3]
 
 
@@ -130,7 +129,7 @@ class MaskPreview(QWidget):
 class Console(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle('AGT Mapping Console')
+        self.setWindowTitle('AGT Map Console')
         self.setMinimumSize(980, 640)
         self.resize(1240, 820)
         self.process: QProcess | None = None
@@ -156,9 +155,9 @@ class Console(QMainWindow):
 
         header = QHBoxLayout()
         titles = QVBoxLayout()
-        title = QLabel('AGT Mapping Console')
+        title = QLabel('AGT Map Console')
         title.setObjectName('title')
-        subtitle = QLabel('MID360 实时建图 / 数据集回放 · 可选 PGO · 原始数据录制 · RViz 实时观看')
+        subtitle = QLabel('rosbag2 数据集回放建图 · 可选 PGO · RViz 实时观看')
         subtitle.setObjectName('subtitle')
         titles.addWidget(title)
         titles.addWidget(subtitle)
@@ -249,7 +248,7 @@ class Console(QMainWindow):
     def _mask_group(self) -> QWidget:
         group = QGroupBox('雷达遮挡屏蔽（车体/设备遮挡点云滤除）')
         layout = QVBoxLayout(group)
-        self.mask_check = QCheckBox('启用屏蔽（只过滤 LIO 输入，原始数据集仍完整录制）')
+        self.mask_check = QCheckBox('启用屏蔽（只过滤 LIO 输入的点云，不改动回放数据）')
         layout.addWidget(self.mask_check)
         grid = QGridLayout()
         grid.addWidget(QLabel('方位角°'), 0, 0)
@@ -285,8 +284,8 @@ class Console(QMainWindow):
         row = QHBoxLayout()
         self.mask_preview = MaskPreview()
         row.addWidget(self.mask_preview)
-        hint = QLabel('扇形为 RViz 中实时显示的屏蔽区域(/livox/mask_markers)，\n'
-                      '角度范围从车体正后方 -180° 绕到正前方 0°。')
+        hint = QLabel('扇形示意 LIO 输入的屏蔽区域（方位/俯仰/距离），\n'
+                      '只影响送往前端的点云，不修改回放数据。')
         hint.setObjectName('subtitle')
         hint.setWordWrap(True)
         row.addWidget(hint, 1)
@@ -341,7 +340,7 @@ class Console(QMainWindow):
         return group
 
     def _topics_group(self) -> QWidget:
-        group = QGroupBox('现有话题（勾选 = 保存进数据集）')
+        group = QGroupBox('现有话题（ROS domain 89 视图）')
         layout = QVBoxLayout(group)
         row = QHBoxLayout()
         self.topics_label = QLabel('尚未刷新')
@@ -395,7 +394,9 @@ class Console(QMainWindow):
         env.insert('ROS_DOMAIN_ID', '89')
         env.insert('ROS_LOCALHOST_ONLY', '1')
         proc.setProcessEnvironment(env)
-        command = (f'source /opt/ros/humble/setup.bash && '
+        overlay = self.root / 'external' / 'fastlivo2' / 'setup.bash'
+        source_overlay = (f'source "{overlay}" && ' if overlay.is_file() else '')
+        command = (f'source /opt/ros/humble/setup.bash && {source_overlay}'
                    f'source "{setup_script(self.root)}" && ros2 topic list -t')
         proc.start('bash', ['-lc', command])
         proc.finished.connect(lambda code, status: self._fill_topics(proc))
@@ -403,7 +404,6 @@ class Console(QMainWindow):
 
     def _fill_topics(self, proc: QProcess):
         output = bytes(proc.readAllStandardOutput()).decode(errors='replace')
-        existing = self._selected_topics()
         count = 0
         for line in output.splitlines():
             line = line.strip()
@@ -414,19 +414,9 @@ class Console(QMainWindow):
                 continue
             item = QListWidgetItem(f'{name}   [{topic_type.strip("[] ")}]')
             item.setData(Qt.UserRole, name)
-            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
-            item.setCheckState(Qt.Checked if name in existing else Qt.Unchecked)
             self.topic_list.addItem(item)
             count += 1
-        self.topics_label.setText(f'{count} 个话题；勾选即加入录制')
-
-    def _selected_topics(self) -> set[str]:
-        selected = set()
-        for row in range(self.topic_list.count()):
-            item = self.topic_list.item(row)
-            if item.checkState() == Qt.Checked:
-                selected.add(item.data(Qt.UserRole))
-        return selected
+        self.topics_label.setText(f'{count} 个话题（建图会话在 domain 89 中运行时可见）')
 
     def _mask_argument(self) -> str:
         return (f'{self.az_min.value():g},{self.az_max.value():g},'
@@ -490,13 +480,15 @@ class Console(QMainWindow):
         self.rviz_process = QProcess(self)
         self.rviz_process.setProcessChannelMode(QProcess.MergedChannels)
         env = QProcessEnvironment.systemEnvironment()
+        env.insert('ROS_DOMAIN_ID', '89')          # 与建图会话同一隔离域
+        env.insert('ROS_LOCALHOST_ONLY', '1')
         for key in ('SNAP', 'SNAP_LIBRARY_PATH', 'GTK_PATH', 'GTK_EXE_PREFIX',
                     'GIO_MODULE_DIR', 'GTK_IM_MODULE_FILE'):
             env.remove(key)
         self.rviz_process.setProcessEnvironment(env)
         self.rviz_process.start('bash', ['-lc', command])
         self.rviz_button.setText('关闭 RViz')
-        self.log.append('已启动 RViz（显示建图全部话题）')
+        self.log.append('已启动 RViz（ROS domain 89，显示建图话题）')
         self._update_status_bar()
 
     def _kill_ros_nodes(self):

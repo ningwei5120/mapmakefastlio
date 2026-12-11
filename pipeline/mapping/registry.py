@@ -23,7 +23,6 @@ from contracts.backend_profile import (  # noqa: F401  re-export
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PROFILE_DIR = DEFAULT_PROFILE_DIR
 
-
 def resolve_backend(backend_id: str | None = None, *,
                     profile_path: str | Path | None = None,
                     profile_dir: str | Path = PROFILE_DIR,

@@ -75,10 +75,12 @@ bash scripts/map_studio.sh --package "<...>/map_package"   # MapStudio（PCL/Qt5
 bash scripts/mapping_console.sh                            # 建图控制台（PyQt5，需 DISPLAY）
 ```
 
-- MapStudio：打开 map_package（PLY/PCD）浏览；CloudCompare 2.11.3
-  （`cloudcompare`）原生支持 PLY、不支持 PCD，可用 `--chars` 导出 ascii 或先转换。
+- MapStudio：`--package` 打开 map_package（`map_viewer -k/--package`）；PCD/PLY 浏览。
+  CloudCompare 2.11.3（`cloudcompare`）原生支持 PLY、不支持 PCD；如需在
+  CloudCompare 中查看，可用优化器的 `--ascii` 生成 `*_ascii.ply`，或先转换格式。
 - 控制台：选择 rosbag2 目录 → 开始建图；调用 `scripts/run_mapping.sh`，
   不绕过 preflight/会话锁/校验；实时传感器模式不在本项目范围。
+  注意：控制台目前只覆盖建图链路，离线优化仍通过 CLI（`scripts/optimize_map_package.sh`）执行。
 
 ## 6. 已验证基线（回归对照用，见规格书 §8.4）
 

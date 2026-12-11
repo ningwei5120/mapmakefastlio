@@ -140,3 +140,31 @@ bash scripts/optimize_map_package.sh run \
 4. 五个入口脚本 `--help`/`--dry-run` 冒烟 ✅。
 5. 证据包按 §4.3 布局归档、`checksums.sha256` 自校验通过 ✅
    （`mapmake_run2/map_package/optimization` 与 `agt_run1/map_package/optimization`）。
+
+## 6. 复审记录（UI 覆盖与全项目健壮性检查）
+
+### 6.1 已修复（确信项）
+
+| 位置 | 问题 | 修复 |
+|---|---|---|
+| `apps/console` 文案 | 标题/副标题/遮罩/话题面板仍声称"实时建图、原始数据录制、勾选加入录制"（功能已移除） | 全部改为数据集回放语义；话题面板改为只读视图 |
+| `apps/console` 环境变量 | `repository_root()` 读 `AGT_MAPPING_REPOSITORY`，脚本导出的是 `AGT_MAP_REPOSITORY`（不一致，靠 fallback 才不坏） | 先读 `AGT_MAP_REPOSITORY`，兼容旧名 |
+| `apps/console` 话题刷新 | 只 source ROS+本仓库 overlay，看不到 FAST-LIVO2/驱动话题 | 若 `external/fastlivo2/setup.bash` 存在则一并 source |
+| `apps/console` RViz 按钮 | 独立 RViz 未设置 ROS domain 89，看不到会话话题 | 注入 `ROS_DOMAIN_ID=89` + `ROS_LOCALHOST_ONLY=1` |
+| `apps/console` 进程清理 | `ROS_NODE_PATTERNS` 含已不存在/从未启动的进程名（record、live_supervisor 等） | 收敛为实际会话进程集合 |
+| `apps/console` 打包 | 缺 `setup.cfg`，`ros2 run agt_map_console` 找不到可执行（落入 bin/） | 补 `script_dir/install_scripts=$base/lib/agt_map_console` |
+| `scripts/mapping_console.sh` | `--help` 声称支持不存在的 `--package` 参数 | 修正帮助文本 |
+| `scripts/map_studio.sh` | 报错提示错误的构建命令 `colcon build --base-paths .`；`AGT_MAP_ROOT` 指向不存在的 `$ROOT/maps` | 改为 `bash scripts/build_workspace.sh`；默认指向 `$ROOT/runs` |
+| `docs/README.md` | 声称 `--chars` 可导出 ascii（该参数不存在） | 改为 `--ascii`（优化器）说明 |
+| `tests/e2e/synthetic.py` | 返回值用 `×['keyframes'] and package` 取巧写法 | 显式 `write → verify → return` |
+| `pipeline/mapping/registry.py` | 未使用的 `REPO_ROOT` | 移除 |
+
+### 6.2 待审阅（未改动）
+
+1. **UI 覆盖缺口**：控制台只覆盖建图链路；离线优化、证据包（metrics/checksums）
+   查看与校验、dry-run 计划预览、会话历史均只有 CLI。
+2. `configs/product_pipeline.yaml` 的 processors 开关指向未迁移的研究模块（规格要求保留）。
+3. `--pgo` 路依赖外部 `agt_pgo_backend`/`pgo` 包（不在本仓库构建范围），未实测。
+4. MapStudio 依赖 `agt_spatial_map_core` + `agt_pcd2grid_exporter`（自源仓库迁入的非目标依赖，
+   供 studio 编译）。
+5. `ROS_NODE_PATTERNS` 中 `pgo_backend_node`/`pgo_node` 依赖外部包命名，启用 `--pgo` 时才有意义。

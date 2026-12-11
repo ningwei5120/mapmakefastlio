@@ -4,9 +4,9 @@
 set -eo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  echo "usage: mapping_console.sh [--package <dir>]"
-  echo "  AGT Mapping Console（PyQt5）：rosbag2 数据集回放建图的图形前端。"
-  echo "  无参数时打开控制台窗口（需要 DISPLAY）；它调用 scripts/run_mapping.sh。"
+  echo "usage: mapping_console.sh"
+  echo "  AGT Map Console（PyQt5）：rosbag2 数据集回放建图的图形前端。"
+  echo "  无参数启动控制台窗口（需要 DISPLAY）；它调用 scripts/run_mapping.sh。"
   exit 0
 fi
 export AGT_MAP_REPOSITORY="$ROOT"
