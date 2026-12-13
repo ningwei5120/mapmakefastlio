@@ -39,6 +39,10 @@ bash scripts/run_mapping.sh <rosbag2目录> [输出目录] --rate 2.0 \
 ```
 
 - bag 为只读输入；输出目录必须为新/空目录，绝不覆盖。
+- 建图输入既接受 rosbag2 目录（含 `metadata.yaml`），也接受**数据集描述目录**
+  （目录内 `manifest.yaml` 用 `path`/`bag_path` 字段指向真实 bag；支持
+  `${WORKSPACE}` 占位符与 `AGT_DATASET_WORKSPACE` 环境变量覆盖，
+  解析结果记入 dry-run 计划的 `dataset_descriptor`/`dataset_manifest`）。
 - 自动识别两种来源：`livox CustomMsg + Imu`（LIO 前端）与
   `PointCloud2 + Odometry`（`lio_odom` 回放直通，帧数容差建议 ±2%）。
 - `--dry-run` 输出与源仓库同格式的 JSON 计划（无需 ROS）。

@@ -1,6 +1,7 @@
 """Read-only rosbag and output validation; deliberately independent of ROS."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
+import os
 from pathlib import Path
 import re
 
@@ -18,6 +19,7 @@ class BagInfo:
     message_count: int
     storage_identifier: str
     source_mode: str = 'custom_lio'   # 'custom_lio' (CustomMsg+Imu) or 'lio_odom' (PointCloud2+Odometry)
+    dataset_manifest: str = ''        # 数据集描述目录里的 manifest.yaml（空 = 直接输入 rosbag2 目录）
 
 
 def validate_number(value, name, *, allow_zero=False):
@@ -136,6 +138,94 @@ def inspect_bag(path, lidar_topic='', imu_topic=''):
     if not isinstance(storage, str) or not storage:
         raise PreflightError('Bag metadata is missing storage_identifier')
     return BagInfo(bag, lidar, imu, seconds, count, storage, source_mode)
+
+
+def dataset_bag_reference(manifest_path):
+    """解析数据集描述 manifest.yaml 里指向真实 bag 的路径。
+
+    支持字段：path / bag_path / dataset_path（取第一个非空字符串）；
+    支持绝对路径、相对 manifest 目录的路径，以及 ${WORKSPACE}（或 $WORKSPACE）
+    占位符 —— 占位符优先用环境变量 AGT_DATASET_WORKSPACE 展开，否则从 manifest
+    所在目录向上逐级尝试（第一个存在该目标目录的祖先即为 workspace 根）。
+    """
+    manifest_path = Path(manifest_path).expanduser().resolve()
+    try:
+        import yaml
+    except ImportError as exc:
+        raise PreflightError('PyYAML is required for dataset manifests '
+                             '(python3-yaml).') from exc
+    try:
+        document = yaml.safe_load(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise PreflightError(
+            f'Cannot read dataset manifest {manifest_path}: {exc}') from exc
+    if not isinstance(document, dict):
+        raise PreflightError(f'Dataset manifest must be a YAML mapping: {manifest_path}')
+    raw = None
+    for key in ('path', 'bag_path', 'dataset_path'):
+        value = document.get(key)
+        if isinstance(value, str) and value.strip():
+            raw = value.strip()
+            break
+    if raw is None:
+        raise PreflightError(
+            f'dataset manifest 缺少 path/bag_path 字段: {manifest_path}')
+    workspace_env = os.environ.get('AGT_DATASET_WORKSPACE')
+    for token in ('${WORKSPACE}', '$WORKSPACE'):
+        if token not in raw:
+            continue
+        remainder = raw.split(token, 1)[1].lstrip('/')
+        if not remainder:
+            raise PreflightError(
+                f'dataset manifest 的 path 只有 {token} 占位符，缺少相对路径: '
+                f'{manifest_path}')
+        candidates = []
+        if workspace_env:
+            candidates.append(Path(workspace_env).expanduser())
+        base = manifest_path.parent
+        candidates.append(base)
+        candidates.extend(base.parents)
+        tried = []
+        for candidate in candidates:
+            target = candidate / remainder
+            tried.append(str(target))
+            if target.is_dir():
+                return target.resolve()
+        raise PreflightError(
+            f'无法解析 dataset manifest 中的 {token} 占位符: {manifest_path}; '
+            '可设置环境变量 AGT_DATASET_WORKSPACE 指定工作区根。尝试过: '
+            + ', '.join(tried[:6]))
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = manifest_path.parent / path
+    if not path.is_dir():
+        raise PreflightError(
+            f'dataset manifest 指向的 bag 目录不存在: {path} '
+            f'(manifest: {manifest_path})')
+    return path.resolve()
+
+
+def inspect_dataset(path, lidar_topic='', imu_topic=''):
+    """接受 rosbag2 目录或数据集描述目录，统一返回 BagInfo。
+
+    - 目录含 metadata.yaml → 直接按 rosbag2 校验；
+    - 否则目录含 manifest.yaml → 解析出真实 bag 路径后按 rosbag2 校验，
+      并在 BagInfo.dataset_manifest 记录描述文件来源；
+    - 两者都没有 → 明确报错。
+    """
+    root = Path(path).expanduser().resolve()
+    if not root.is_dir():
+        raise PreflightError(f'Dataset directory does not exist: {root}')
+    if (root / 'metadata.yaml').is_file():
+        return inspect_bag(root, lidar_topic, imu_topic)
+    manifest = root / 'manifest.yaml'
+    if manifest.is_file():
+        bag_path = dataset_bag_reference(manifest)
+        info = inspect_bag(bag_path, lidar_topic, imu_topic)
+        return replace(info, dataset_manifest=str(manifest))
+    raise PreflightError(
+        f'输入既不是 rosbag2 bag（无 metadata.yaml）也不是数据集描述目录'
+        f'（无 manifest.yaml）: {root}')
 
 
 def frontend_remappings(config_path, imu_topic):

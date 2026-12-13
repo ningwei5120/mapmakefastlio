@@ -206,3 +206,27 @@ bash scripts/optimize_map_package.sh run \
 - 在线模式的真实传感器全链路（需要物理 MID360 与主机网口配置）本次未实测，
   仅 dry-run/单测覆盖；真机验证时按 `network_hint` 配置主机 IP 后即可使用。
 - `--pgo` 依赖外部 PGO overlay，未实测（UI/CLI 均已接线）。
+
+## 8. 数据集描述目录支持（调整记录）
+
+用户提供的外部数据以「数据集描述目录」形式组织（如
+`/home/hong/aicode/fastlivo2/bags/lab_loop_01/`，目录内仅 `manifest.yaml`，
+用 `path: ${WORKSPACE}/mid360_mapping_20260603_195044` 指向真实 bag）。
+据此扩展输入层：
+
+- `pipeline/mapping/preflight.py`：新增 `dataset_bag_reference()` 与
+  `inspect_dataset()`；`inspect_bag` 行为不变；`BagInfo` 增加
+  `dataset_manifest` 字段（空 = 直接输入 rosbag2 目录）。
+  - 描述文件字段：`path` / `bag_path` / `dataset_path`（取第一个非空）；
+  - 路径解析：绝对路径、相对 manifest 目录、`${WORKSPACE}`/`$WORKSPACE`
+    占位符（优先 `AGT_DATASET_WORKSPACE` 环境变量，否则自 manifest 目录向上
+    逐级搜索第一个包含目标的祖先目录）；
+  - 目录同时含 `metadata.yaml` 时按 rosbag2 直接处理（描述不生效）。
+- `pipeline/mapping/cli.py` 与 `session_launch.py` 改用 `inspect_dataset`；
+  dry-run 计划新增 `dataset_descriptor` / `dataset_manifest` 字段；
+  默认输出目录使用描述目录名；描述目录与真实 bag 同为只读输入（输出不得落在两者内部）。
+- 控制台文案同步（数据集输入接受两种形态）；`docs/README.md` §2 更新。
+- 测试：新增 `tests/unit/test_dataset_descriptor.py`（11 项），全量 56 项通过；
+  对 `bags/lab_loop_01` 实测 dry-run：正确解析到
+  `/home/hong/aicode/fastlivo2/mid360_mapping_20260603_195044`
+  （lio_odom 模式，196.1 s / 47156 条）。

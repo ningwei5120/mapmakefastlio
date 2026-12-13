@@ -17,7 +17,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 
 from pipeline.mapping.registry import ProfileError, resolve_backend
 from pipeline.mapping.snapshot import prepare_backend_snapshot
-from pipeline.mapping.preflight import inspect_bag, parse_bool, validate_number
+from pipeline.mapping.preflight import inspect_dataset, parse_bool, validate_number
 from pipeline.mapping.session_state import create_session, mark_session, playback_action
 from pipeline.mapping.session_lock import acquire_domain_lease
 
@@ -72,7 +72,7 @@ def launch_session(context):
     def value(name):
         return LaunchConfiguration(name).perform(context)
 
-    bag = inspect_bag(value('bag_path'), value('lidar_topic'), value('imu_topic'))
+    bag = inspect_dataset(value('bag_path'), value('lidar_topic'), value('imu_topic'))
     output = Path(value('output_dir')).expanduser().resolve()
     options = {
         'reference_mode': value('reference_mode'),

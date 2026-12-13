@@ -11,7 +11,9 @@ from pathlib import Path
 import shlex
 import sys
 
-from pipeline.mapping.preflight import PreflightError, check_output, inspect_bag, validate_number
+from pipeline.mapping.preflight import (
+    PreflightError, check_output, inspect_dataset, validate_number,
+)
 from pipeline.mapping.live_source import (
     DEFAULT_FRAME_ID, DEFAULT_IMU_TOPIC, DEFAULT_LIDAR_TOPIC,
     host_interface_hint, inspect_live_config,
@@ -244,10 +246,16 @@ def main(argv=None):
             _launch(repository, ros_setup, backend_setup, setup, command, environment)
         if not args.bag:
             raise PreflightError('a rosbag2 directory is required (or use --live)')
-        bag = inspect_bag(args.bag, args.lidar_topic, args.imu_topic)
+        bag = inspect_dataset(args.bag, args.lidar_topic, args.imu_topic)
+        output_name = bag.path.name
+        if bag.dataset_manifest:
+            output_name = Path(args.bag).expanduser().resolve().name
         default = repository / 'runs' / (
-            bag.path.name + '_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+            output_name + '_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
         output = check_output(args.output or default, bag.path)
+        if bag.dataset_manifest:
+            # 描述目录同样是只读输入：输出不得落在其内部。
+            check_output(args.output or default, Path(args.bag))
         parameters = {
             'bag_path': str(bag.path), 'output_dir': str(output),
             'lidar_topic': bag.lidar_topic, 'imu_topic': bag.imu_topic,
@@ -279,6 +287,9 @@ def main(argv=None):
             'environment': environment, 'command': command,
             'runtime_checked': False,
         }
+        if bag.dataset_manifest:
+            plan['dataset_descriptor'] = str(Path(args.bag).expanduser().resolve())
+            plan['dataset_manifest'] = bag.dataset_manifest
         if args.dry_run:
             print(json.dumps(plan, ensure_ascii=False, indent=2))
             return 0

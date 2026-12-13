@@ -327,7 +327,7 @@ class Console(QMainWindow):
         layout = QVBoxLayout(self.bag_group)
         row = QHBoxLayout()
         self.bag_edit = QLineEdit()
-        self.bag_edit.setPlaceholderText('选择包含 metadata.yaml 的 rosbag2 目录')
+        self.bag_edit.setPlaceholderText('选择 rosbag2 目录，或含 manifest.yaml 的数据集描述目录')
         row.addWidget(self.bag_edit, 1)
         browse = QPushButton('选择数据集')
         browse.clicked.connect(self._choose_bag)
@@ -685,7 +685,8 @@ class Console(QMainWindow):
         else:
             bag = self.bag_edit.text().strip()
             if not bag or not Path(bag).is_dir():
-                QMessageBox.warning(self, '提示', '请先选择数据集目录（包含 metadata.yaml）')
+                QMessageBox.warning(self, '提示',
+                                    '请先选择数据集目录（rosbag2 目录或含 manifest.yaml 的描述目录）')
                 return None
             args.append(bag)
             output = self.output_edit.text().strip()
