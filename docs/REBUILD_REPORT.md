@@ -230,3 +230,25 @@ bash scripts/optimize_map_package.sh run \
   对 `bags/lab_loop_01` 实测 dry-run：正确解析到
   `/home/hong/aicode/fastlivo2/mid360_mapping_20260603_195044`
   （lio_odom 模式，196.1 s / 47156 条）。
+
+## 9. 外部依赖源码入仓（完整部署）
+
+按用户要求把外部算法依赖纳入仓库，实现「克隆即完整部署」，构建产物仍不入库：
+
+- **入仓源码**（约 13 MB）：
+  - `external/fastlivo2/src/` = FAST-LIVO2-ROS2 包本体（profile 的 `source_path`，
+    双哈希钉定不变）；
+  - `external/fastlivo2/deps/{livox_ros_driver2, Livox-SDK2, vikit_common, vikit_ros}`；
+  - `external/adapter/{agt_mapping_frontend_api, agt_mapping_frontend_adapter, agt_lidar_mask}`；
+  - `external/hba_toolkit/HBA/{CMakeLists.txt, src, scripts}`（HBA 源码）。
+- **构建**：新增 `scripts/setup_all.sh`——Livox-SDK2 → colcon（本项目 + 入仓外部源码）
+  → HBA（cmake）→ `overlay.env` / 可执行软链 → `bootstrap_external.sh --check` 自检。
+  已在本机从零验证：16 个包全部构建通过（fast_livo 2min30s、adapter 1min10s），
+  HBA 构建通过，自检 OK，56 项测试全绿，dry-run 正常。
+- **引导脚本**：`bootstrap_external.sh` 重写——默认「本地模式」（仓库自带源码），
+  保留「覆盖模式」（`--hba/--fastlivo2-install/...` 指向机器已有外部工作区）。
+- **不入库**（.gitignore）：`external/fastlivo2/sdk2_build/`、`HBA/build/`、
+  `bin/fastlivo_mapping`（生成软链）、`overlay.env`。
+- **系统依赖**（新机器）：`ros-humble-desktop`、`libceres-dev`、`ros-humble-gtsam`、
+  `libapr1-dev`、`libfmt-dev`、`libboost-all-dev` 等，清单见 `docs/DEPLOYMENT.md`。
+- 仓库已推送到 `https://github.com/ningwei5120/mapmakefastlio`（master）。

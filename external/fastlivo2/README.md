@@ -1,35 +1,52 @@
-# external/fastlivo2 —— FAST-LIVO2 锁定 overlay（只读引用）
+# external/fastlivo2 —— FAST-LIVO2 锁定依赖（源码已纳入仓库）
 
-本目录不复制 FAST-LIVO2 源码，只提供**启动覆盖 + 原生配置 + 可执行入口**，
-把本机已构建、已验证的外部工作区钉死为一个稳定的 overlay。
+为保证「克隆即可完整部署」，FAST-LIVO2 及其依赖源码已纳入本仓库；
+构建产物（`build/ install/ sdk2_build/ bin/fastlivo_mapping overlay.env`）不入库，
+由 `scripts/setup_all.sh` 在本机生成。
 
-## 组件来源（全部只读，禁止改动）
+## 目录布局
 
-| 项 | 路径 | 说明 |
-|---|---|---|
-| FAST-LIVO2 源码 | `~/aicode/mapping/src/FAST-LIVO2-ROS2` | 上游 FAST-LIVO2 ROS2 port，`src/` 软链到本目录 `src/` |
-| FAST-LIVO2 构建 overlay | `~/aicode/mapping/install` | `fast_livo`、`livox_ros_driver2`（只读引用） |
-| 归一化适配器 | `~/aicode/mapmake/install` | `agt_mapping_frontend_adapter`、`agt_lidar_mask`（只读引用） |
-| 原生 LIO-only 配置基线 | `~/aicode/mapping/install/fast_livo/share/fast_livo/config/mid360_lio_only.yaml` | sha256 `64536dc5…25627`，本目录 `config/lio_only_mid360.yaml` 基于它固化 |
+| 路径 | 内容 |
+|---|---|
+| `src/` | **FAST-LIVO2-ROS2 包源码本体**（`package.xml`、`CMakeLists.txt`、`src/` …），即 backend profile 的 `source_path` |
+| `deps/livox_ros_driver2/` | Livox ROS2 驱动源码（CustomMsg 输入契约） |
+| `deps/Livox-SDK2/` | Livox SDK2 源码（构建为 `livox_sdk2` 包/静态库，驱动依赖） |
+| `deps/vikit_common/`、`deps/vikit_ros/` | FAST-LIVO2 依赖的 vikit 工具包源码 |
+| `config/lio_only_mid360.yaml` | 固化的原生 LIO-only 参数（`config_sha256` 钉定） |
+| `setup.bash` | 外部 overlay 入口：跑过 `setup_all.sh` 后指向本仓库 `install/`（经 `overlay.env`） |
+| `bin/fastlivo_mapping` | 由 `setup_all.sh` 生成 → `install/fast_livo/lib/fast_livo/fastlivo_mapping`（相对软链） |
+| `overlay.env` | 本机生成（不入库），记录 `AGT_FASTLIVO2_OVERLAY` / `AGT_ADAPTER_OVERLAY` |
 
-版本钉死方式：本目录 `config/lio_only_mid360.yaml` 的 sha256 记录在
-`configs/backends/fast_livo2_lio.yaml` 的 `backend.config_sha256`；
-`backend.source_files_sha256` 钉住源码关键文件哈希（无 git 历史时的兜底，
-对应规格书 §4.2 与 §9.2）。
+## 构建
 
-## setup.bash
+```bash
+bash scripts/setup_all.sh          # Livox-SDK2 → colcon（本项目 + 本目录源码）→ HBA → 自检
+bash scripts/bootstrap_external.sh --check   # 校验软链与 profile 双哈希
+```
 
-`setup.bash` 依次 source：
+## 版本钉定（profile 双哈希）
 
-1. `/opt/ros/humble/setup.bash`（可用 `AGT_ROS_SETUP` 覆盖）
-2. `$AGT_FASTLIVO2_OVERLAY/local_setup.bash`（默认 `~/aicode/mapping/install`）
-3. `$AGT_ADAPTER_OVERLAY/local_setup.bash`（默认 `~/aicode/mapmake/install`）
+`configs/backends/fast_livo2_lio.yaml` 绑定：
 
-产物在本仓库 `install/` overlay 之下（scripts 负责 source 顺序：外部 overlay 在前，
-本仓库 overlay 在后）。
+- `config_sha256`：`config/lio_only_mid360.yaml` 的实际哈希（改动原生配置必须重钉）；
+- `source_files_sha256`：`src/src/LIVMapper.cpp`、`src/src/main.cpp`、`src/CMakeLists.txt`、
+  `src/package.xml` —— 无 git 历史的来源固定手段。
+
+升级 FAST-LIVO2：替换 `src/`（及相应 `deps/`）源码 → `bash scripts/bootstrap_external.sh --repin`
+→ 在 `docs/REBUILD_REPORT.md` 记录新哈希与来源提交。
+
+## 覆盖模式（使用机器上已有的外部工作区）
+
+```bash
+bash scripts/bootstrap_external.sh --hba ~/aicode/HBA \
+  --fastlivo2-install ~/aicode/mapping/install \
+  --fastlivo2-src ~/aicode/mapping/src/FAST-LIVO2-ROS2 \
+  --adapter-install ~/aicode/mapmake/install
+```
+
+覆盖模式下 `overlay.env` 指向外部工作区，不改动仓库自带源码（`--force` 才替换为软链）。
 
 ## 约束
 
-- 不修改上述任何只读工作区（规格书 §9.1）。
-- 升级 FAST-LIVO2 时：更新 `bin/fastlivo_mapping` 软链目标、`config_sha256` 与
-  `source_files_sha256`，并在 `docs/REBUILD_REPORT.md` 记录新哈希。
+- 本目录源码视为只读依赖：除接线（`config/`）与 `--repin` 哈希流程外不修改上游代码。
+- 端口/域隔离：会话经 `ROS_DOMAIN_ID=89` 与本机其他 ROS 流量隔离。

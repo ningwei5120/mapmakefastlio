@@ -7,23 +7,25 @@ AGT LIO–PGO Mapping 的独立重构部署：
 - **离线优化**：`map_package` → export → 回环补检 → PGO → 点面 BA →
   稠密重建 → 定量评估，并归档 sha256 证据包
 
-算法一律外部化（FAST-LIVO2 / HBA / 重建 / 评估），本项目只做编排与契约校验。
+算法依赖（FAST-LIVO2、livox 驱动、适配器、HBA）**源码已纳入本仓库**，
+构建产物不入库；一条命令完成全部构建。本项目本身只做编排与契约校验。
 
 ## 快速开始
 
 ```bash
+# 依赖：ROS 2 Humble + 见 docs/DEPLOYMENT.md 的 apt 清单
 pip install -e .                      # contracts / pipeline（纯 Python，numpy + PyYAML）
-bash scripts/build_workspace.sh       # colcon build（interfaces / 节点 / launch / UI）
+bash scripts/setup_all.sh             # 一键完整构建：Livox-SDK2 → colcon(本项目+外部源码) →
+                                      # HBA → overlay.env → 自检
 source install/setup.bash
 
-bash scripts/run_mapping.sh <bag> <output> --rate 2.0 \
-  --setup "$PWD/install/setup.bash" \
-  --backend-profile "$PWD/configs/backends/fast_livo2_lio.yaml" --no-pgo --no-rviz
+bash scripts/run_mapping.sh <bag> <output> --rate 2.0 --no-pgo --no-rviz
 bash scripts/optimize_map_package.sh run --package "<output>/map_package" --ascii
 ```
 
-完整用户手册见 [`docs/README.md`](docs/README.md)；
-迁移映射与验收记录（含真实数据回归对比）见 [`docs/REBUILD_REPORT.md`](docs/REBUILD_REPORT.md)。
+完整用户手册见 [`docs/README.md`](docs/README.md)；部署指南见
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)；迁移映射与验收记录（含真实数据回归对比）
+见 [`docs/REBUILD_REPORT.md`](docs/REBUILD_REPORT.md)。
 
 ## 目录
 

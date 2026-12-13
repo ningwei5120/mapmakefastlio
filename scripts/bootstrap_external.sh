@@ -1,33 +1,36 @@
 #!/usr/bin/env bash
-# 外部依赖引导：在其他电脑重建 external/ 下的锁定软链，并按需重钉哈希。
+# 外部依赖引导 / 校验。
 #
-# usage: scripts/bootstrap_external.sh [选项]
-#   --hba PATH                 HBA 工具链根（含 build/hba 与 scripts/），默认 $AGT_HBA_TOOLKIT_PATH 或 ~/aicode/HBA
-#   --fastlivo2-install PATH   FAST-LIVO2 工作区的 install 目录（含 fast_livo 与 local_setup.bash），
-#                              默认 $AGT_FASTLIVO2_OVERLAY 或 ~/aicode/mapping/install
-#   --fastlivo2-src PATH       FAST-LIVO2 源码目录（默认尝试 <install 上一级>/src/FAST-LIVO2-ROS2 等常见位置）
-#   --adapter-install PATH     归一化适配器 overlay 的 install 目录，默认 $AGT_ADAPTER_OVERLAY 或 ~/aicode/mapmake/install
-#   --repin                    重算 configs/backends/fast_livo2_lio.yaml 的 config_sha256 与 source_files_sha256
-#   --check                    只检查不修改（校验软链解析与 profile 哈希一致）
+# 默认（本地模式，仓库自带源码）：
+#   验证 external/fastlivo2/src 源码、install/ 构建产物、HBA build、profile 双哈希，
+#   创建 external/fastlivo2/bin/fastlivo_mapping 软链并写 overlay.env。
+#   首次部署请先运行 scripts/setup_all.sh 完成构建。
 #
-# 说明：本项目只读引用外部 FAST-LIVO2 / HBA 工作区，不复制其源码；
-# 本脚本只重建 external/ 下的软链与机器本地的 overlay.env（均为本地生成物）。
+# 覆盖模式（机器上已有外部工作区，不想用自带源码时）：
+#   指定 --hba/--fastlivo2-install/--fastlivo2-src/--adapter-install 后，
+#   在 external/ 下重建指向外部工作区的软链（--force 时替换仓库自带源码目录），
+#   并按需 --repin 重钉 profile 哈希。
+#
+# usage: scripts/bootstrap_external.sh [--check] [--repin] [--force]
+#        [--hba PATH] [--fastlivo2-install PATH] [--fastlivo2-src PATH] [--adapter-install PATH]
 set -eo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-HBA="${AGT_HBA_TOOLKIT_PATH:-$HOME/aicode/HBA}"
-FASTLIVO2_INSTALL="${AGT_FASTLIVO2_OVERLAY:-$HOME/aicode/mapping/install}"
-FASTLIVO2_SRC=""
-ADAPTER_INSTALL="${AGT_ADAPTER_OVERLAY:-$HOME/aicode/mapmake/install}"
-REPIN=0
-CHECK=0
 PROFILE="$ROOT/configs/backends/fast_livo2_lio.yaml"
 EXE_REL="fast_livo/lib/fast_livo/fastlivo_mapping"
+BIN_LINK="$ROOT/external/fastlivo2/bin/fastlivo_mapping"
+SRC_DIR="$ROOT/external/fastlivo2/src"
+HBA_DIR="$ROOT/external/hba_toolkit/HBA"
 
-usage() {
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
-}
+HBA=""
+FASTLIVO2_INSTALL=""
+FASTLIVO2_SRC=""
+ADAPTER_INSTALL=""
+REPIN=0
+CHECK=0
+FORCE=0
 
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
 fail() { echo "[bootstrap] FAILED: $*" >&2; exit 2; }
 
 while [[ $# -gt 0 ]]; do
@@ -38,35 +41,19 @@ while [[ $# -gt 0 ]]; do
     --adapter-install) ADAPTER_INSTALL="$2"; shift 2;;
     --repin) REPIN=1; shift;;
     --check) CHECK=1; shift;;
+    --force) FORCE=1; shift;;
     --help|-h) usage; exit 0;;
     *) echo "unknown argument: $1" >&2; exit 2;;
   esac
 done
 
-[[ -x "$HBA/build/hba" ]] || fail "HBA 不完整：$HBA/build/hba 不存在或不可执行"
-[[ -f "$FASTLIVO2_INSTALL/local_setup.bash" ]] \
-  || fail "FAST-LIVO2 overlay 不完整：$FASTLIVO2_INSTALL/local_setup.bash 不存在"
-[[ -x "$FASTLIVO2_INSTALL/$EXE_REL" ]] \
-  || fail "FAST-LIVO2 可执行不存在：$FASTLIVO2_INSTALL/$EXE_REL"
-if [[ -n "$ADAPTER_INSTALL" ]]; then
-  [[ -f "$ADAPTER_INSTALL/local_setup.bash" ]] \
-    || fail "适配器 overlay 不完整：$ADAPTER_INSTALL/local_setup.bash 不存在"
-fi
+real_of() { python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 
-if [[ -z "$FASTLIVO2_SRC" ]]; then
-  ws="$(dirname -- "$FASTLIVO2_INSTALL")"
-  for candidate in "$ws/src/FAST-LIVO2-ROS2" "$ws/src/fastlivo2" "$ws/src/FAST_LIVO2"; do
-    if [[ -d "$candidate" ]]; then FASTLIVO2_SRC="$candidate"; break; fi
-  done
-fi
-[[ -n "$FASTLIVO2_SRC" && -d "$FASTLIVO2_SRC" ]] \
-  || fail "找不到 FAST-LIVO2 源码目录（用 --fastlivo2-src 指定）"
-
-# 用相对路径软链（git 提交的即是相对软链；克隆/解压后由本脚本按本机路径重建）。
 make_rel_symlink() { # <target> <link>
   local target="$1" link="$2"
   if [[ -e "$link" && ! -L "$link" ]]; then
-    fail "已存在且不是软链，拒绝覆盖：$link（如为本机真实目录请先移走）"
+    [[ $FORCE -eq 1 ]] || fail "已存在且不是软链，拒绝覆盖：$link（--force 强制替换）"
+    rm -rf "$link"
   fi
   mkdir -p "$(dirname -- "$link")"
   python3 - "$target" "$link" <<'PY'
@@ -82,27 +69,8 @@ os.replace(tmp, link)
 PY
 }
 
-verify_rel_symlink() { # <link> <expected real target>
-  local link="$1" expected="$2"
-  [[ -L "$link" ]] || fail "不是软链：$link"
-  local resolved
-  resolved="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$link")"
-  [[ "$resolved" == "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$expected")" ]] \
-    || fail "软链指向不符：$link -> $resolved（期望 $expected）"
-}
-
-LINKS=(
-  "$HBA|$ROOT/external/hba_toolkit/HBA"
-  "$FASTLIVO2_SRC|$ROOT/external/fastlivo2/src"
-  "$FASTLIVO2_INSTALL/$EXE_REL|$ROOT/external/fastlivo2/bin/fastlivo_mapping"
-)
-
-if [[ $CHECK -eq 1 ]]; then
-  for pair in "${LINKS[@]}"; do
-    target="${pair%%|*}"; link="${pair##*|}"
-    verify_rel_symlink "$link" "$target"
-  done
-  python3 - "$PROFILE" <<'PY' || exit 2
+verify_profile_hashes() {
+  python3 - "$PROFILE" <<'PY'
 import hashlib, sys, yaml
 from pathlib import Path
 profile = Path(sys.argv[1])
@@ -116,36 +84,21 @@ def sha(path):
 config = (base / backend['config_path']).resolve()
 problems = []
 if sha(config) != backend['config_sha256']:
-    problems.append(f"config_sha256 不匹配: {config}（用 --repin 重钉）")
+    problems.append(f"config_sha256 不匹配: {config}（--repin 重钉或恢复原生配置）")
 for rel, digest in backend.get('source_files_sha256', {}).items():
     path = (base / rel).resolve()
     if not path.is_file():
         problems.append(f"source_files_sha256 目标缺失: {path}")
     elif sha(path) != digest:
-        problems.append(f"source_files_sha256 不匹配: {path}（用 --repin 重钉）")
+        problems.append(f"source_files_sha256 不匹配: {path}（--repin 重钉）")
 if problems:
     print('[bootstrap] FAILED: ' + '; '.join(problems), file=sys.stderr)
     sys.exit(2)
-print('[bootstrap] profile 哈希与软链检查通过')
+print('[bootstrap] profile 哈希检查通过')
 PY
-  echo "[bootstrap] OK (--check)"
-  exit 0
-fi
+}
 
-for pair in "${LINKS[@]}"; do
-  target="${pair%%|*}"; link="${pair##*|}"
-  make_rel_symlink "$target" "$link"
-  echo "[bootstrap] linked $link -> $target"
-done
-
-cat > "$ROOT/external/fastlivo2/overlay.env" <<EOF
-# 由 scripts/bootstrap_external.sh 在本机生成（不入库，见 .gitignore）
-export AGT_FASTLIVO2_OVERLAY="$FASTLIVO2_INSTALL"
-export AGT_ADAPTER_OVERLAY="$ADAPTER_INSTALL"
-EOF
-echo "[bootstrap] wrote external/fastlivo2/overlay.env"
-
-if [[ $REPIN -eq 1 ]]; then
+repin_profile() {
   python3 - "$PROFILE" <<'PY'
 import hashlib, sys, yaml
 from pathlib import Path
@@ -160,7 +113,7 @@ def sha(path):
 config = (base / backend['config_path']).resolve()
 old = backend['config_sha256']
 backend['config_sha256'] = sha(config)
-print(f"[bootstrap] config_sha256: {old[:12]}… -> {backend['config_sha256'][:12]}… ({config})")
+print(f"[bootstrap] config_sha256: {old[:12]}… -> {backend['config_sha256'][:12]}…")
 recomputed = {}
 for rel in backend.get('source_files_sha256', {}):
     path = (base / rel).resolve()
@@ -172,10 +125,80 @@ for rel in backend.get('source_files_sha256', {}):
           f"{backend['source_files_sha256'][rel][:12]}… -> {recomputed[rel][:12]}…")
 backend['source_files_sha256'] = recomputed
 profile.write_text(yaml.safe_dump(doc, sort_keys=True, allow_unicode=True), encoding='utf-8')
-print('[bootstrap] profile 已重钉：configs/backends/fast_livo2_lio.yaml')
+print('[bootstrap] profile 已重钉')
 PY
-else
-  echo "[bootstrap] 提示：如新机器的 FAST-LIVO2 构建与钉定哈希不同，加 --repin 重新钉定 profile。"
+}
+
+write_overlay_env() { # <fastlivo2_install> <adapter_install>
+  cat > "$ROOT/external/fastlivo2/overlay.env" <<EOF
+# 由 scripts/bootstrap_external.sh 在本机生成（不入库，见 .gitignore）
+export AGT_FASTLIVO2_OVERLAY="$1"
+export AGT_ADAPTER_OVERLAY="$2"
+EOF
+  echo "[bootstrap] wrote external/fastlivo2/overlay.env"
+}
+
+# ================= 覆盖模式：指向机器上的外部工作区 =================
+if [[ -n "$HBA$FASTLIVO2_INSTALL$FASTLIVO2_SRC$ADAPTER_INSTALL" ]]; then
+  [[ -n "$HBA" && -x "$HBA/build/hba" ]] || fail "HBA 不完整（--hba 后需存在 build/hba）：$HBA"
+  [[ -n "$FASTLIVO2_INSTALL" && -f "$FASTLIVO2_INSTALL/local_setup.bash" ]] \
+    || fail "FAST-LIVO2 overlay 不完整（--fastlivo2-install）：$FASTLIVO2_INSTALL"
+  [[ -x "$FASTLIVO2_INSTALL/$EXE_REL" ]] \
+    || fail "FAST-LIVO2 可执行不存在：$FASTLIVO2_INSTALL/$EXE_REL"
+  if [[ -z "$FASTLIVO2_SRC" ]]; then
+    ws="$(dirname -- "$FASTLIVO2_INSTALL")"
+    for candidate in "$ws/src/FAST-LIVO2-ROS2" "$ws/src/fastlivo2"; do
+      [[ -d "$candidate" ]] && FASTLIVO2_SRC="$candidate" && break
+    done
+  fi
+  [[ -n "$FASTLIVO2_SRC" && -d "$FASTLIVO2_SRC" ]] \
+    || fail "找不到 FAST-LIVO2 源码目录（--fastlivo2-src）"
+  ADAPTER_INSTALL="${ADAPTER_INSTALL:-$FASTLIVO2_INSTALL}"
+
+  if [[ $FORCE -eq 1 ]]; then
+    [[ -d "$SRC_DIR" && ! -L "$SRC_DIR" ]] && rm -rf "$SRC_DIR"
+    [[ -d "$HBA_DIR" && ! -L "$HBA_DIR" ]] && rm -rf "$HBA_DIR"
+    make_rel_symlink "$HBA" "$HBA_DIR"
+    make_rel_symlink "$FASTLIVO2_SRC" "$SRC_DIR"
+  else
+    echo "[bootstrap] 覆盖模式未指定 --force：仓库自带源码保留，仅使用外部构建产物"
+  fi
+  make_rel_symlink "$FASTLIVO2_INSTALL/$EXE_REL" "$BIN_LINK"
+  write_overlay_env "$FASTLIVO2_INSTALL" "$ADAPTER_INSTALL"
+  if [[ $CHECK -eq 1 ]]; then
+    verify_profile_hashes
+    echo "[bootstrap] OK (--check, 覆盖模式)"
+    exit 0
+  fi
+  [[ $REPIN -eq 1 ]] && repin_profile
+  echo "[bootstrap] 完成（覆盖模式）"
+  exit 0
 fi
 
-echo "[bootstrap] done"
+# ================= 本地模式：仓库自带源码 =================
+[[ -f "$SRC_DIR/CMakeLists.txt" && -d "$SRC_DIR/src" ]] \
+  || fail "缺少仓库自带源码：$SRC_DIR（应包含 FAST-LIVO2-ROS2 包）"
+[[ -d "$ROOT/external/fastlivo2/deps/livox_ros_driver2" ]] \
+  || fail "缺少仓库自带源码：external/fastlivo2/deps/livox_ros_driver2"
+[[ -f "$ROOT/install/local_setup.bash" ]] \
+  || fail "尚未构建：请先运行 bash scripts/setup_all.sh"
+[[ -x "$ROOT/install/$EXE_REL" ]] \
+  || fail "FAST-LIVO2 未构建出可执行：$ROOT/install/$EXE_REL（重新运行 scripts/setup_all.sh）"
+[[ -x "$HBA_DIR/build/hba" ]] \
+  || fail "HBA 未构建：$HBA_DIR/build/hba 不存在（重新运行 scripts/setup_all.sh 或单独 cmake 构建）"
+
+if [[ $CHECK -eq 0 ]]; then
+  make_rel_symlink "$ROOT/install/$EXE_REL" "$BIN_LINK"
+  write_overlay_env "$ROOT/install" "$ROOT/install"
+fi
+
+if [[ -L "$BIN_LINK" ]]; then
+  [[ "$(real_of "$BIN_LINK")" == "$(real_of "$ROOT/install/$EXE_REL")" ]] \
+    || fail "软链指向不符：$BIN_LINK（重新运行 bash scripts/bootstrap_external.sh）"
+else
+  fail "缺少软链：$BIN_LINK（运行 bash scripts/bootstrap_external.sh）"
+fi
+
+verify_profile_hashes
+[[ $REPIN -eq 1 ]] && repin_profile
+echo "[bootstrap] OK (本地模式${CHECK:+ --check})"
