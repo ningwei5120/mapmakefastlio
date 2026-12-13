@@ -12,3 +12,6 @@ __pycache__/
 # 编辑器
 .vscode/
 .idea/
+
+# 本机生成的外部 overlay 配置（bootstrap_external.sh 写入）
+external/fastlivo2/overlay.env
