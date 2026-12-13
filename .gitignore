@@ -15,3 +15,7 @@ __pycache__/
 
 # 本机生成的外部 overlay 配置（bootstrap_external.sh 写入）
 external/fastlivo2/overlay.env
+# 构建产物（external 内，setup_all 生成）
+external/fastlivo2/sdk2_build/
+external/hba_toolkit/HBA/build/
+external/fastlivo2/bin/fastlivo_mapping

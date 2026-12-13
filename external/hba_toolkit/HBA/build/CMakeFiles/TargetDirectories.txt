@@ -1,3 +1,0 @@
-/home/hong/aicode/mapmakefastlio/external/hba_toolkit/HBA/build/CMakeFiles/hba.dir
-/home/hong/aicode/mapmakefastlio/external/hba_toolkit/HBA/build/CMakeFiles/edit_cache.dir
-/home/hong/aicode/mapmakefastlio/external/hba_toolkit/HBA/build/CMakeFiles/rebuild_cache.dir
