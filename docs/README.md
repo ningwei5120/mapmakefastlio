@@ -154,3 +154,8 @@ bash scripts/mapping_console.sh                            # 建图/优化控制
 | `scripts/mapping_console.sh` | UI：建图控制台 |
 | `scripts/build_workspace.sh` | colcon 构建工作区 overlay |
 | `scripts/mapping_launch_env.sh` | launch 环境（ROS/外部 overlay/本仓库 overlay 顺序 source） |
+
+## 9. UI 检测与修复文档
+
+- [`UI_FIX_REPORT.md`](UI_FIX_REPORT.md)：UI 修复说明与跨项目检查清单（改动明细、问题域分类、前后对照）。
+- [`UI_QA_CHECKLIST.md`](UI_QA_CHECKLIST.md)：UI 完整检测清单（P0–P3）与解决办法建议（每条含检查/检测方法/症状/解决办法/本仓库状态）。

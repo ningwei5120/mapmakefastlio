@@ -25,8 +25,9 @@ bash scripts/optimize_map_package.sh run --package "<output>/map_package" --asci
 
 完整用户手册见 [`docs/README.md`](docs/README.md)；部署指南见
 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)；迁移映射与验收记录（含真实数据回归对比）
-见 [`docs/REBUILD_REPORT.md`](docs/REBUILD_REPORT.md)；UI 修复说明与跨项目检查清单
-见 [`docs/UI_FIX_REPORT.md`](docs/UI_FIX_REPORT.md)。
+见 [`docs/REBUILD_REPORT.md`](docs/REBUILD_REPORT.md)；UI 修复说明见
+[`docs/UI_FIX_REPORT.md`](docs/UI_FIX_REPORT.md)；**UI 完整检测清单（P0–P3）与解决办法建议**见
+[`docs/UI_QA_CHECKLIST.md`](docs/UI_QA_CHECKLIST.md)。
 
 ## 目录
 
