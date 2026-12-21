@@ -47,7 +47,7 @@ def test_all_buttons_present(window):
 
 def test_three_modes_in_combo(window):
     assert [window.mode_combo.itemData(i) for i in range(window.mode_combo.count())] == \
-        ['live', 'bag', 'optimize']
+        ['live', 'record', 'bag', 'optimize']
 
 
 def test_live_widgets_present(window):
@@ -67,13 +67,49 @@ def test_mode_switch_visibility(window):
     window.mode_combo.setCurrentIndex(0)
     assert window.live_group.isVisibleTo(window)
     assert not window.optimize_group.isVisibleTo(window)
-    window.mode_combo.setCurrentIndex(2)
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('optimize'))
     assert window.optimize_group.isVisibleTo(window)
     assert not window.live_group.isVisibleTo(window)
 
 
+def test_record_mode_visibility_and_button_text(window):
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('record'))
+    assert window.live_group.isVisibleTo(window)      # 复用在线传感器设置
+    assert window.output_group.isVisibleTo(window)
+    assert window.preview_button.isVisibleTo(window)
+    assert window.start_button.isVisibleTo(window)
+    assert window.stop_button.isVisibleTo(window)
+    assert window.finish_button.isVisibleTo(window)
+    assert not window.mask_group.isVisibleTo(window)  # 录制不屏蔽
+    assert not window.rviz_check.isVisibleTo(window)  # 仅录制无建图话题
+    assert not window.pgo_check.isVisibleTo(window)
+    assert window.start_button.text() == '开始录制数据集'
+    window.mode_combo.setCurrentIndex(0)
+    assert window.start_button.text() == '开始建图'
+
+
+def test_record_arguments(window, tmp_path):
+    from tests.unit.test_live_source import _config
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('record'))
+    window.livox_edit.setText(str(_config(tmp_path)))
+    window.output_edit.setText(str(tmp_path / 'rec_out'))
+    window.mask_check.setChecked(True)  # 录制模式必须忽略掩码
+    window.rviz_check.setChecked(True)
+    window.pgo_check.setChecked(True)
+    args = window._build_mapping_arguments()
+    assert args is not None
+    joined = ' '.join(args)
+    assert '--live' in joined
+    assert '--record-only' in joined
+    assert '--lidar-mask' not in joined
+    assert '--rviz' not in joined and '--no-rviz' not in joined
+    assert '--pgo' not in joined and '--no-pgo' not in joined
+    dry = window._build_mapping_arguments(dry_run=True)
+    assert dry[-1] == '--dry-run'
+
+
 def test_bag_arguments(window, tmp_path):
-    window.mode_combo.setCurrentIndex(1)
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('bag'))
     bag = tmp_path / 'bag'
     bag.mkdir()
     window.bag_edit.setText(str(bag))
@@ -93,6 +129,25 @@ def test_bag_arguments(window, tmp_path):
     assert '--setup' in joined
     dry = window._build_mapping_arguments(dry_run=True)
     assert dry[-1] == '--dry-run'
+
+
+def test_mask_argument_uses_equals_form_and_parses(window, tmp_path):
+    """屏蔽方位下界默认是负数；用空格形式会被 argparse 当成选项（旧 UI 的 bug）。"""
+    from pipeline.mapping.cli import normalize_negative_values, parser
+    from tests.unit.test_live_source import _config
+    window.mode_combo.setCurrentIndex(0)
+    window.livox_edit.setText(str(_config(tmp_path)))
+    window.mask_check.setChecked(True)
+    window.az_min.setValue(-51.0)
+    args = window._build_mapping_arguments()
+    assert args is not None
+    mask_args = [a for a in args if a.startswith('--lidar-mask=')]
+    assert len(mask_args) == 1
+    assert '-51,40,-20,20,0,3' in mask_args[0]
+    # 空格形式单独传也要能被 CLI 归一化后正确解析
+    parsed = parser().parse_args(normalize_negative_values(
+        ['--live', '--lidar-mask', '-51,40,-20,20,0,3', '--dry-run']))
+    assert parsed.lidar_mask == '-51,40,-20,20,0,3'
 
 
 def test_live_arguments(window, tmp_path):
@@ -177,10 +232,13 @@ def test_sensor_toggle_blocked_during_mapping(window, monkeypatch):
     assert window.sensor_process is None
 
 
-def test_sensor_command_uses_driver_params(window, tmp_path):
+def test_sensor_command_uses_driver_params(window, monkeypatch, tmp_path):
+    from apps.console.agt_map_console.app import Console
     from tests.unit.test_live_source import _config
     config = _config(tmp_path)
     window.livox_edit.setText(str(config))
+    # 用确定性的“本机网卡”判定，避免依赖测试机雷达网卡是否在线。
+    monkeypatch.setattr(Console, '_host_ip_owned', staticmethod(lambda ip: True))
     window.freq_combo.setCurrentText('10')
     window.frame_edit.setText('livox_frame')
     command = window._sensor_command()
@@ -337,4 +395,83 @@ def test_sensor_button_disabled_while_mapping(window):
     window.process = None
     window._sync_sensor_button()
     assert window.sensor_button.isEnabled()
+
+
+def test_kill_ros_nodes_resets_ui_state(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    from PyQt5.QtCore import QProcess
+
+    class FakeProc:
+        def __init__(self):
+            self.terminated = False
+            self.killed = False
+
+        def processId(self):
+            return 999999999  # 不存在的 pid → os.kill 抛 ProcessLookupError → 走 terminate
+
+        def terminate(self):
+            self.terminated = True
+
+        def kill(self):
+            self.killed = True
+
+        def state(self):
+            return QProcess.NotRunning
+
+    calls = []
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.Yes)
+    monkeypatch.setattr(QProcess, 'execute', staticmethod(lambda *a, **k: calls.append(a)))
+    rviz, optimize, sensor = FakeProc(), FakeProc(), FakeProc()
+    window.rviz_process = rviz
+    window.optimize_process = optimize
+    window.sensor_process = sensor
+    window.rviz_button.setText('关闭 RViz')
+    window.optimize_start_button.setEnabled(False)
+    window.optimize_stop_button.setEnabled(True)
+    window.mode_combo.setEnabled(False)
+    window._kill_ros_nodes()
+    assert window.rviz_process is None and rviz.terminated
+    assert window.optimize_process is None and optimize.terminated
+    assert window.sensor_process is None and sensor.terminated
+    assert window.rviz_button.text() == '打开 RViz'
+    assert window.optimize_start_button.isEnabled()
+    assert not window.optimize_stop_button.isEnabled()
+    assert window.mode_combo.isEnabled()
+    assert window.state_label.text() == '空闲'
+    assert calls, '应执行 pkill 清理残留节点'
+
+
+def test_kill_ros_nodes_cancel_does_nothing(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: QMessageBox.No)
+    before = window.log.toPlainText()
+    window._kill_ros_nodes()
+    assert window.log.toPlainText() == before
+
+
+def test_open_output_falls_back_to_detected_timestamp_dir(window, monkeypatch, tmp_path):
+    from PyQt5.QtGui import QDesktopServices
+    captured = []
+    monkeypatch.setattr(QDesktopServices, 'openUrl', staticmethod(lambda url: captured.append(url)))
+    run = tmp_path / 'auto_run'
+    run.mkdir()
+    (run / 'session.json').write_text('{}', encoding='utf-8')
+    window.output_edit.setText('')
+    window.log.setPlainText(f'Output: {run}\nRaw bag: {run / "raw_bag"}')
+    window._open_output()
+    assert captured and captured[0].toLocalFile() == str(run)
+
+
+def test_stop_optimize_reports_stopped_not_failed(window):
+    class FakeProc:
+        def terminate(self):
+            pass
+
+    window.optimize_process = FakeProc()
+    window._stop_optimize()
+    assert window._optimize_cancelled is True
+    window.optimize_process = None
+    window._optimize_finished(-15, None)
+    assert window.state_label.text() == '已停止优化'
+    assert window._optimize_cancelled is False
     assert window.sensor_button.text() == '打开传感器'

@@ -152,6 +152,7 @@ class Console(QMainWindow):
         self.rviz_process: QProcess | None = None
         self.sensor_process: QProcess | None = None
         self._topic_proc: QProcess | None = None
+        self._optimize_cancelled = False
         self.root = repository_root()
         self._build_ui()
         self._timer = QTimer(self)
@@ -252,6 +253,7 @@ class Console(QMainWindow):
         layout = QVBoxLayout(group)
         self.mode_combo = QComboBox()
         self.mode_combo.addItem('在线传感器建图（MID360 live）', 'live')
+        self.mode_combo.addItem('录制数据集（仅采集原始 Livox，不建图）', 'record')
         self.mode_combo.addItem('数据集建图（rosbag2 回放）', 'bag')
         self.mode_combo.addItem('离线优化（map_package → 证据包）', 'optimize')
         self.mode_combo.currentIndexChanged.connect(self._update_mode)
@@ -529,18 +531,19 @@ class Console(QMainWindow):
 
     def _update_mode(self):
         mode = self.current_mode()
-        self.live_group.setVisible(mode == 'live')
+        self.live_group.setVisible(mode in ('live', 'record'))
         self.bag_group.setVisible(mode == 'bag')
         self.optimize_group.setVisible(mode == 'optimize')
         self.mask_group.setVisible(mode in ('live', 'bag'))
-        self.output_group.setVisible(mode in ('live', 'bag'))
+        self.output_group.setVisible(mode in ('live', 'bag', 'record'))
         self.rviz_check.setVisible(mode in ('live', 'bag'))
         self.pgo_check.setVisible(mode in ('live', 'bag'))
-        self.preview_button.setVisible(mode in ('live', 'bag'))
-        self.start_button.setVisible(mode in ('live', 'bag'))
-        self.stop_button.setVisible(mode in ('live', 'bag'))
-        self.finish_button.setVisible(mode == 'live')
-        self.open_output_button.setVisible(mode in ('live', 'bag'))
+        self.preview_button.setVisible(mode in ('live', 'bag', 'record'))
+        self.start_button.setVisible(mode in ('live', 'bag', 'record'))
+        self.stop_button.setVisible(mode in ('live', 'bag', 'record'))
+        self.finish_button.setVisible(mode in ('live', 'record'))
+        self.open_output_button.setVisible(mode in ('live', 'bag', 'record'))
+        self.start_button.setText('开始录制数据集' if mode == 'record' else '开始建图')
         self._update_status_bar()
 
     # ---------- behaviour ----------
@@ -566,9 +569,10 @@ class Console(QMainWindow):
             self.package_edit.setText(path)
 
     def _open_output(self):
-        text = self.output_edit.text().strip()
+        text = self.output_edit.text().strip() or self._detected_output()
         if not text:
-            QMessageBox.information(self, '提示', '尚未设置输出目录；留空时由 CLI 自动生成时间戳目录。')
+            QMessageBox.information(self, '提示', '尚未设置输出目录；留空时由 CLI 自动生成时间戳目录，'
+                                               '会话启动后会自动识别。')
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(text))
 
@@ -679,11 +683,13 @@ class Console(QMainWindow):
             return None
         args = [str(script)]
         mode = self.current_mode()
-        if mode == 'live':
+        if mode == 'optimize':
+            return None
+        if mode in ('live', 'record'):
             config = self.livox_edit.text().strip()
             if not config or not Path(config).is_file():
                 QMessageBox.warning(self, '提示',
-                                    '在线模式需要先选择 Livox MID360 配置 JSON。')
+                                    '在线/录制模式需要先选择 Livox MID360 配置 JSON。')
                 return None
             args.append('--live')
             output = self.output_edit.text().strip()
@@ -698,6 +704,8 @@ class Console(QMainWindow):
             topics = self.record_topics_edit.text().strip()
             if topics:
                 args.extend(['--record-topics', topics])
+            if mode == 'record':
+                args.append('--record-only')
         else:
             bag = self.bag_edit.text().strip()
             if not bag or not Path(bag).is_dir():
@@ -710,10 +718,12 @@ class Console(QMainWindow):
                 args.append(output)
             args.extend(['--rate', f'{self.rate_spin.value():g}'])
         args.extend(['--setup', setup_script(self.root)])
-        args.append('--rviz' if self.rviz_check.isChecked() else '--no-rviz')
-        args.append('--pgo' if self.pgo_check.isChecked() else '--no-pgo')
-        if self.mask_check.isChecked():
-            args.extend(['--lidar-mask', self._mask_argument()])
+        if mode != 'record':
+            args.append('--rviz' if self.rviz_check.isChecked() else '--no-rviz')
+            args.append('--pgo' if self.pgo_check.isChecked() else '--no-pgo')
+            if self.mask_check.isChecked():
+                # 用 `=` 形式：屏蔽方位下界默认为负数，空格形式会被 argparse 当成选项。
+                args.append(f'--lidar-mask={self._mask_argument()}')
         if dry_run:
             args.append('--dry-run')
         problem = self._output_dir_problem()
@@ -775,7 +785,8 @@ class Console(QMainWindow):
                                  f'退出码 {result.returncode}')
             return
         box = QMessageBox(self)
-        box.setWindowTitle('建图计划（dry-run，不启动任何节点）')
+        plan_name = '录制数据集计划' if self.current_mode() == 'record' else '建图计划'
+        box.setWindowTitle(f'{plan_name}（dry-run，不启动任何节点）')
         box.setText('命令：' + shlex.join(args))
         box.setDetailedText(result.stdout)
         box.exec_()
@@ -804,6 +815,9 @@ class Console(QMainWindow):
     def _start(self):
         if self.process is not None:
             return
+        if self.optimize_process is not None:
+            QMessageBox.warning(self, '提示', '优化进程进行中：请先停止优化，再开始建图/录制。')
+            return
         args = self._build_mapping_arguments()
         if args is None:
             return
@@ -820,7 +834,8 @@ class Console(QMainWindow):
         self.process.start('bash', ['-lc', 'exec ' + shlex.join(args)])
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
-        self.finish_button.setEnabled(self.current_mode() == 'live')
+        self.finish_button.setEnabled(self.current_mode() in ('live', 'record'))
+        self.mode_combo.setEnabled(False)
         self._sync_sensor_button()
 
     def _stop(self):
@@ -1031,9 +1046,11 @@ class Console(QMainWindow):
         # 回放会话运行在 bag 时间轴上；RViz 必须同用 sim time，否则 TF 全是
         # 「extrapolation into the future」而看不到任何数据。
         extra = ' --ros-args -p use_sim_time:=true' if self.current_mode() == 'bag' else ''
+        # 直接 exec rviz2：`ros2 run` 是 Python 包装进程，terminate 只会杀掉
+        # 包装器并把真正的 rviz2 留成孤儿窗口。
         return (f'source /opt/ros/humble/setup.bash && '
                 f'source "{setup_script(self.root)}" && '
-                f'exec ros2 run rviz2 rviz2 -d "{config}"{extra}')
+                f'exec rviz2 -d "{config}"{extra}')
 
     def _toggle_rviz(self):
         if self.rviz_process is not None and self.rviz_process.state() != QProcess.NotRunning:
@@ -1081,16 +1098,30 @@ class Console(QMainWindow):
                                               '正在运行的建图会被取消。继续？') != QMessageBox.Yes:
             return
         if self.process is not None:
-            self.process.terminate()
+            try:
+                os.kill(self.process.processId(), signal.SIGINT)
+            except (OSError, ValueError, ProcessLookupError):
+                self.process.terminate()
         if self.rviz_process is not None:
             self.rviz_process.terminate()
+            self.rviz_process = None
         if self.sensor_process is not None:
             self.sensor_process.terminate()
             self.sensor_process = None
+        if self.optimize_process is not None:
+            self._optimize_cancelled = True
+            self.optimize_process.terminate()
+            self.optimize_process = None
         for pattern in ROS_NODE_PATTERNS:
             QProcess.execute('pkill', ['-f', pattern])
+        self.rviz_button.setText('打开 RViz')
+        self.optimize_start_button.setEnabled(True)
+        self.optimize_stop_button.setEnabled(False)
+        self.finish_button.setEnabled(False)
+        self.mode_combo.setEnabled(True)
         self.log.append('已清理本机映射相关 ROS 节点')
         self.state_label.setText('空闲')
+        self.stage_label.setText('空闲')
         self._sync_sensor_button()
 
     def _read_output(self):
@@ -1105,6 +1136,7 @@ class Console(QMainWindow):
         self.start_button.setEnabled(True)
         self.stop_button.setEnabled(False)
         self.finish_button.setEnabled(False)
+        self.mode_combo.setEnabled(True)
         self.state_label.setText('空闲')
         self._sync_sensor_button()
 
@@ -1112,21 +1144,27 @@ class Console(QMainWindow):
     def _start_optimize(self):
         if self.optimize_process is not None:
             return
+        if self.process is not None:
+            QMessageBox.warning(self, '提示', '建图/录制会话进行中：请先停止会话，再运行优化。')
+            return
         args = self._build_optimize_arguments()
         if args is None:
             return
+        self._optimize_cancelled = False
         self.log.append(f'\n$ {shlex.join(args)}')
         self.state_label.setText('优化中')
         self.optimize_process = QProcess(self)
         self.optimize_process.setProcessChannelMode(QProcess.MergedChannels)
         self.optimize_process.readyReadStandardOutput.connect(self._read_optimize_output)
         self.optimize_process.finished.connect(self._optimize_finished)
-        self.optimize_process.start('bash', ['-lc', shlex.join(args)])
+        self.optimize_process.start('bash', ['-lc', 'exec ' + shlex.join(args)])
         self.optimize_start_button.setEnabled(False)
         self.optimize_stop_button.setEnabled(True)
+        self.mode_combo.setEnabled(False)
 
     def _stop_optimize(self):
         if self.optimize_process is not None:
+            self._optimize_cancelled = True
             self.optimize_process.terminate()
             self.state_label.setText('正在停止优化')
 
@@ -1141,22 +1179,29 @@ class Console(QMainWindow):
         self.optimize_process = None
         self.optimize_start_button.setEnabled(True)
         self.optimize_stop_button.setEnabled(False)
+        self.mode_combo.setEnabled(True)
         metrics = self._bundle_dir()
         metrics = metrics / 'eval' / 'metrics.json' if metrics else None
         if code == 0 and metrics is not None and metrics.is_file():
             self.state_label.setText('优化完成')
             self.stage_label.setText(f'优化完成 · {metrics}')
+        elif self._optimize_cancelled:
+            self.state_label.setText('已停止优化')
+            self.stage_label.setText('已停止优化')
         else:
             self.state_label.setText('优化失败' if code != 0 else '空闲')
+        self._optimize_cancelled = False
 
     # ---------- shared status ----------
     def _update_status_bar(self):
-        mode = {'live': '在线建图', 'bag': '数据集建图', 'optimize': '离线优化'}[self.current_mode()]
+        mode = {'live': '在线建图', 'record': '录制数据集',
+                'bag': '数据集建图', 'optimize': '离线优化'}[self.current_mode()]
         output = self.output_edit.text().strip() or '自动时间戳目录'
         pgo = 'PGO 开' if self.pgo_check.isChecked() else 'PGO 关'
         rviz = ('RViz 开' if self.rviz_process is not None
                 and self.rviz_process.state() != QProcess.NotRunning else 'RViz 关')
-        mask = ('屏蔽开' if self.mask_check.isChecked() else '屏蔽关')
+        mask = ('屏蔽开' if self.mask_check.isChecked()
+                and self.current_mode() != 'record' else '屏蔽关')
         sensor = '传感器开' if self._sensor_running() else '传感器关'
         if self.current_mode() == 'optimize':
             package = self.package_edit.text().strip() or '未选择包'

@@ -81,6 +81,10 @@ def parser():
                       help='Map from a connected MID360 instead of a bag; always records '
                            'a raw bag under <output>/raw_bag. Finish with the console button '
                            'or: ros2 service call /mapping/session/finish std_srvs/srv/Trigger "{}"')
+    live.add_argument('--record-only', dest='record_only', action='store_true',
+                      help='With --live: only record the raw MID360 dataset into '
+                           '<output>/raw_bag (no FAST-LIVO2 mapping, no map_package export). '
+                           'The recorded bag can later be replayed with dataset mode.')
     live.add_argument('--robot', choices=('bunker_v1', 'yhs_v1'), default='bunker_v1',
                       help='sensor owner label; both use the single MID360 driver path')
     live.add_argument('--livox-config',
@@ -96,6 +100,28 @@ def parser():
     live.add_argument('--record-topics', default='',
                       help='Comma-separated extra ROS topics recorded into '
                            '<output>/raw_bag (lidar/IMU always recorded)')
+    return result
+
+
+def normalize_negative_values(argv):
+    """把 `--lidar-mask -51,40,...` 归一为 `--lidar-mask=-51,40,...`。
+
+    argparse 会把以 `-` 开头、又不是纯数字的值当作选项，报
+    "argument --lidar-mask: expected one argument"；而屏蔽值的方位角
+    下界默认就是负数，必须走 `=` 形式才安全。
+    """
+    result = []
+    index = 0
+    while index < len(argv):
+        token = argv[index]
+        if token == '--lidar-mask' and index + 1 < len(argv):
+            value = argv[index + 1]
+            if value.startswith('-') and not value.startswith('--'):
+                result.append(f'--lidar-mask={value}')
+                index += 2
+                continue
+        result.append(token)
+        index += 1
     return result
 
 
@@ -122,7 +148,7 @@ def _require_environment(ros_setup, backend_setup, setup):
     if not setup.is_file():
         raise PreflightError(f'Workspace setup not found: {setup}. Build the mapping workspace '
                              '(colcon build) or choose --setup explicitly.')
-    if not backend_setup.is_file():
+    if backend_setup is not None and not backend_setup.is_file():
         raise PreflightError(f'FAST-LIVO2 backend setup not found: {backend_setup}. Build/source '
                              'the external overlay recorded by the selected profile.')
 
@@ -131,29 +157,90 @@ def _launch(repository, ros_setup, backend_setup, setup, command, environment):
     env = dict(os.environ, **environment)
     launcher = repository / 'scripts' / 'mapping_launch_env.sh'
     # 以脚本文件转发 argv，绝不 eval 或二次解析命令字符串。
-    os.execvpe('/bin/bash', ['bash', str(launcher), str(ros_setup), str(backend_setup),
+    os.execvpe('/bin/bash', ['bash', str(launcher), str(ros_setup),
+                             '' if backend_setup is None else str(backend_setup),
                              str(setup), *command], env)
 
 
+def _run_record_only(args, repository, source, setup, ros_setup, environment):
+    """仅录制数据集：Livox 驱动 + rosbag2 录制，不启动 FAST-LIVO2/导出。"""
+    if args.pgo or args.pgo_config:
+        raise PreflightError('--record-only records the raw dataset only; --pgo does not apply')
+    if args.lidar_mask.strip():
+        raise PreflightError('--record-only records raw sensor data; --lidar-mask only filters '
+                             'mapping input and does not apply')
+    default = repository / 'runs' / (
+        'dataset_mid360_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+    output = check_output(args.output or default, source.path)
+    parameters = {
+        'livox_config': str(source.path), 'output_dir': str(output),
+        'robot': args.robot, 'lidar_topic': source.lidar_topic,
+        'imu_topic': source.imu_topic, 'publish_freq': source.publish_freq,
+        'frame_id': args.frame_id, 'duration_seconds': args.duration,
+        'sensor_stall_seconds': args.sensor_stall_seconds,
+        'keep_open': args.keep_open,
+    }
+    if args.record_topics.strip():
+        parameters['record_topics'] = args.record_topics.strip()
+    command = ['ros2', 'launch', 'agt_map_mapping', 'mapping_record_only.launch.py']
+    command += [f'{key}:={str(value).lower() if isinstance(value, bool) else value}'
+                for key, value in parameters.items()]
+    plan = {
+        'mode': 'dry-run' if args.dry_run else 'record',
+        'record_only': True, 'robot': args.robot,
+        'livox_config': str(source.path), 'host_ip': source.host_ip,
+        'lidar_ip': source.lidar_ip, 'lidar_topic': source.lidar_topic,
+        'imu_topic': source.imu_topic, 'publish_freq': source.publish_freq,
+        'raw_bag': str(output / 'raw_bag'), 'output': str(output),
+        'overlay': str(setup), 'ros_setup': str(ros_setup),
+        'environment': environment, 'command': command,
+        'network_hint': host_interface_hint(source.host_ip),
+        'runtime_checked': False,
+    }
+    if args.dry_run:
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+        return 0
+    _require_environment(ros_setup, None, setup)
+    print(f'Live MID360 dataset recording mode: host {source.host_ip} <- lidar '
+          f'{source.lidar_ip} ({source.path})')
+    print(f'Topics: {source.lidar_topic}, {source.imu_topic}')
+    print(f'Output: {output}\nRaw bag: {output / "raw_bag"}')
+    print(f'Overlay: {setup}\nIsolated local ROS domain: {args.domain_id}')
+    print('Finish recording in the SAME domain:')
+    print(f'ROS_DOMAIN_ID={args.domain_id} ROS_LOCALHOST_ONLY=1 ros2 service call '
+          '/mapping/session/finish std_srvs/srv/Trigger "{}"')
+    print('Launch: ' + shlex.join(command), flush=True)
+    _launch(repository, ros_setup, None, setup, command, environment)
+    return 0
+
+
 def main(argv=None):
-    args = parser().parse_args(argv)
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    args = parser().parse_args(normalize_negative_values(raw_argv))
+    if args.record_only:
+        args.live = True
     repository = Path(os.environ.get('AGT_MAP_REPOSITORY', REPO_ROOT))
     try:
-        from pipeline.mapping.registry import ProfileError, resolve_backend
-        try:
-            selected_profile = resolve_backend(
-                args.backend, profile_path=args.backend_profile,
-                check_sources=bool(args.backend_profile))
-            selected_backend = selected_profile['backend']['id']
-            args.backend_profile_source_sha256 = \
-                selected_profile['backend']['profile_origin_sha256']
-        except ProfileError as exc:
-            raise PreflightError(str(exc)) from exc
-        if selected_backend != 'fast_livo2_lio':
-            raise PreflightError(
-                f'this verified mapping session currently supports fast_livo2_lio only, '
-                f'got {selected_backend}')
-        backend_setup = _backend_setup(selected_profile)
+        if args.record_only:
+            selected_backend = 'record_only'
+            args.backend_profile_source_sha256 = ''
+            backend_setup = None
+        else:
+            from pipeline.mapping.registry import ProfileError, resolve_backend
+            try:
+                selected_profile = resolve_backend(
+                    args.backend, profile_path=args.backend_profile,
+                    check_sources=bool(args.backend_profile))
+                selected_backend = selected_profile['backend']['id']
+                args.backend_profile_source_sha256 = \
+                    selected_profile['backend']['profile_origin_sha256']
+            except ProfileError as exc:
+                raise PreflightError(str(exc)) from exc
+            if selected_backend != 'fast_livo2_lio':
+                raise PreflightError(
+                    f'this verified mapping session currently supports fast_livo2_lio only, '
+                    f'got {selected_backend}')
+            backend_setup = _backend_setup(selected_profile)
         for name in ('rate', 'startup_timeout', 'export_timeout', 'drain_seconds'):
             setattr(args, name,
                     validate_number(getattr(args, name), name,
@@ -188,6 +275,9 @@ def main(argv=None):
             imu_topic = DEFAULT_IMU_TOPIC if args.imu_topic == 'auto' else args.imu_topic
             source = inspect_live_config(args.livox_config, lidar_topic, imu_topic,
                                          args.publish_freq)
+            if args.record_only:
+                return _run_record_only(args, repository, source, setup, ros_setup,
+                                        environment)
             default = repository / 'runs' / (
                 'live_mid360_' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
             output = check_output(args.output or default, source.path)

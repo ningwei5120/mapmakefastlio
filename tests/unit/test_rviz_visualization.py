@@ -134,20 +134,35 @@ def test_native_snapshot_syncs_frames_with_profile(tmp_path):
 def test_console_rviz_command_uses_sim_time_only_for_bag(qapp):
     from apps.console.agt_map_console.app import Console
     window = Console()
-    window.mode_combo.setCurrentIndex(0)
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('live'))
     assert 'use_sim_time' not in window._rviz_command()
-    window.mode_combo.setCurrentIndex(1)
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('bag'))
     assert ' -p use_sim_time:=true' in window._rviz_command()
+    # 仅录制/离线优化不是 bag 时间轴，不得注入 sim time。
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('record'))
+    assert 'use_sim_time' not in window._rviz_command()
     window.close()
 
 
-def test_console_defaults_to_locally_owned_livox_config(qapp):
+def test_console_rviz_command_runs_rviz2_directly(qapp):
     from apps.console.agt_map_console.app import Console
-    from pipeline.mapping.livox_probe import host_ip_owned, parse_livox_config
+    window = Console()
+    command = window._rviz_command()
+    # 不能经过 `ros2 run` Python 包装层，否则关闭时会留下孤儿 rviz2 窗口。
+    assert 'exec rviz2 -d' in command
+    assert 'ros2 run rviz2' not in command
+    window.close()
+
+
+def test_console_defaults_to_locally_owned_livox_config(qapp, monkeypatch):
+    import apps.console.agt_map_console.app as app_module
+    from apps.console.agt_map_console.app import Console
+    from pipeline.mapping.livox_probe import parse_livox_config
+    # 用确定性的“本机网卡”判定，避免依赖测试机当前雷达网卡是否在线。
+    owned = '192.168.1.50'
+    monkeypatch.setattr(app_module, 'host_ip_owned', lambda ip: ip == owned)
     window = Console()
     selected = window.livox_edit.text()
-    # 本机持有 192.168.1.50/24（雷达网卡），应自动选中实机配置而不是官方模板。
     assert selected.endswith('MID360s_lab_config.json')
-    info = parse_livox_config(selected)
-    assert host_ip_owned(info['host_ip'])
+    assert parse_livox_config(selected)['host_ip'] == owned
     window.close()

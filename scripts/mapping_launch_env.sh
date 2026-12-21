@@ -9,8 +9,11 @@ set +u
 # shellcheck disable=SC1090
 source "$ros_setup"
 set +u
-# shellcheck disable=SC1090
-source "$backend_setup"
+# --record-only 仅录制数据集时不需要 FAST-LIVO2 overlay（backend_setup 为空）。
+if [[ -n "$backend_setup" ]]; then
+  # shellcheck disable=SC1090
+  source "$backend_setup"
+fi
 set +u
 # shellcheck disable=SC1090
 source "$repo_setup"

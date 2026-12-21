@@ -20,6 +20,7 @@ def _supervise(rclpy, node, output):
     duration = float(node.declare_parameter('duration_seconds', 0.0).value)
     stall_timeout = float(node.declare_parameter('sensor_stall_seconds', 5.0).value)
     imu_topic = node.declare_parameter('imu_topic', '/livox/imu').value
+    label = node.declare_parameter('session_label', 'Live MID360 mapping').value
     finish = []
     last_imu = [time.monotonic()]
     start = time.monotonic()
@@ -27,7 +28,7 @@ def _supervise(rclpy, node, output):
     def on_finish(_request, response):
         finish.append('service')
         response.success = True
-        response.message = 'Finishing live mapping session; raw bag will be closed and exported'
+        response.message = f'Finishing {label}; raw bag will be closed'
         return response
 
     node.create_service(Trigger, FINISH_SERVICE, on_finish)
@@ -35,11 +36,11 @@ def _supervise(rclpy, node, output):
                              lambda _: last_imu.__setitem__(0, time.monotonic()), 50)
     stop_file = Path(output) / STOP_FILE_NAME
     mark_session(output, 'recording',
-                 f'Live MID360 mapping; finish with: ros2 service call {FINISH_SERVICE} '
+                 f'{label}; finish with: ros2 service call {FINISH_SERVICE} '
                  f'std_srvs/srv/Trigger "{{}}" or touch {stop_file}')
-    node.get_logger().info(f'[2/4] Live mapping. Finish: ros2 service call {FINISH_SERVICE} '
+    node.get_logger().info(f'[2/4] {label}. Finish: ros2 service call {FINISH_SERVICE} '
                            f'std_srvs/srv/Trigger "{{}}"  (or touch {stop_file}). '
-                           'Ctrl+C cancels WITHOUT export.')
+                           'Ctrl+C cancels without completion.')
     while rclpy.ok():
         rclpy.spin_once(node, timeout_sec=0.2)
         now = time.monotonic()

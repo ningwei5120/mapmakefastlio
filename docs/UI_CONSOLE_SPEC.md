@@ -88,35 +88,40 @@ exec python3 -m agt_map_console.app "$@"
 
 ---
 
-## 4. 三种模式与可见性矩阵
+## 4. 四种模式与可见性矩阵
 
-模式下拉框三项（显示文本 → 内部值）：
+模式下拉框四项（显示文本 → 内部值）：
 
 | 显示文本 | 内部值 |
 |---|---|
 | 在线传感器建图（MID360 live） | `live` |
+| 录制数据集（仅采集原始 Livox，不建图） | `record` |
 | 数据集建图（rosbag2 回放） | `bag` |
 | 离线优化（map_package → 证据包） | `optimize` |
 
 默认选中 `live`。切换模式时按下列矩阵显示/隐藏控件（✓=显示）：
 
-| 控件 | live | bag | optimize |
-|---|:--:|:--:|:--:|
-| 在线传感器设置（组） | ✓ | | |
-| 数据集（组） | | ✓ | |
-| 离线优化（组） | | | ✓ |
-| 保存位置（组） | ✓ | ✓ | |
-| 雷达遮挡屏蔽（组） | ✓ | ✓ | |
-| RViz 勾选 / PGO 勾选 | ✓ | ✓ | |
-| 预览计划（dry-run）按钮 | ✓ | ✓ | |
-| 开始建图 / 停止 / 打开输出目录 | ✓ | ✓ | |
-| 结束录制（在线）按钮 | ✓ | | |
+| 控件 | live | record | bag | optimize |
+|---|:--:|:--:|:--:|:--:|
+| 在线传感器设置（组） | ✓ | ✓ | | |
+| 数据集（组） | | | ✓ | |
+| 离线优化（组） | | | | ✓ |
+| 保存位置（组） | ✓ | ✓ | ✓ | |
+| 雷达遮挡屏蔽（组） | ✓ | | ✓ | |
+| RViz 勾选 / PGO 勾选 | ✓ | | ✓ | |
+| 预览计划（dry-run）按钮 | ✓ | ✓ | ✓ | |
+| 开始建图 / 录制数据集 / 停止 / 打开输出目录 | ✓ | ✓ | ✓ | |
+| 结束录制（在线）按钮 | ✓ | ✓ | | |
+
+`record`（录制数据集）模式复用在线传感器设置与输出目录，仅录制 `/livox/lidar`、
+`/livox/imu`（及附加录制话题）到 `<输出>/raw_bag`，不启动 FAST-LIVO2 建图/导出；
+开始按钮文案变为「开始录制数据集」，不显示屏蔽/RViz/PGO（这些只作用于建图）。
 
 始终可见：模式组、快捷操作组、右栏（话题 + 日志）、状态栏。
 
 状态栏文本：
 
-- 建图模式：`{在线建图|数据集建图} | PGO 开/关 | RViz 开/关 | 屏蔽开/关 | 输出: {输出目录 或 "自动时间戳目录"}`
+- 建图模式：`{在线建图|录制数据集|数据集建图} | PGO 开/关 | RViz 开/关 | 屏蔽开/关 | 输出: {输出目录 或 "自动时间戳目录"}`
 - 优化模式：`离线优化 | 包: {map_package 路径 或 "未选择包"}`
 - 会话轮询有结果时覆盖为：`会话状态: {status} · {message 前 60 字}`
 
@@ -206,9 +211,9 @@ exec python3 -m agt_map_console.app "$@"
 | 按钮 | 初始状态 | 行为 |
 |---|---|---|
 | 预览计划（dry-run） | 启用 | §6.3 |
-| 开始建图 | 启用 | §6.4 |
+| 开始建图（record 模式文案为「开始录制数据集」） | 启用 | §6.4 |
 | 停止 | 禁用 | §6.5 |
-| 结束录制（在线） | 禁用 | §6.8（仅 live 会话运行中启用） |
+| 结束录制（在线） | 禁用 | §6.8（live/record 运行中启用） |
 | 打开输出目录 | 启用 | §6.9 |
 
 ---
@@ -217,12 +222,13 @@ exec python3 -m agt_map_console.app "$@"
 
 约定：`<root>` = 仓库根；`<setup>` = `<root>/install/setup.bash`；`<root>/external/fastlivo2/setup.bash` 为外部传感器 overlay（存在才 source）。
 
-### 6.1 建图参数构建（live / bag 共用函数，纯函数、可单测）
+### 6.1 建图参数构建（live / record / bag 共用函数，纯函数、可单测）
 
 校验（失败则弹警告并返回 `None`，不启动任何进程）：
 
 - 脚本 `<root>/scripts/run_mapping.sh` 必须存在，否则弹错误。
-- live：Livox 配置 JSON 必须是已存在的文件。
+- live/record：Livox 配置 JSON 必须是已存在的文件。
+- record：不传 `--rviz`/`--pgo`/`--lidar-mask`，只传 `--live --record-only` 与传感器参数。
 - bag：数据集目录必须是已存在的目录。
 - 输出目录可空（后端自动生成时间戳目录）。
 
@@ -315,7 +321,7 @@ rviz2
 
 ### 6.8 结束录制（在线）
 
-仅 live 会话运行中可用。后台执行一次服务调用，完成后把退出码与输出写入日志：
+仅 live/record 模式会话运行中可用。后台执行一次服务调用，完成后把退出码与输出写入日志：
 
 ```bash
 bash -lc 'source /opt/ros/humble/setup.bash && source "<setup>" && ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1 ros2 service call /mapping/session/finish std_srvs/srv/Trigger "{}"'
@@ -402,12 +408,13 @@ UI 不直接依赖 ROS 消息，只依赖下列命令行与文件约定。
 | 参数 | 含义 |
 |---|---|
 | `<bag>` 位置参数 / `--live [<output>]` | 输入：数据集目录，或在线模式（位置参数作输出目录） |
+| `--record-only` | 与 `--live` 一起用：仅录制原始数据集到 `<output>/raw_bag`，不建图/不导出 |
 | `--livox-config` `--robot` `--publish-freq` `--frame-id` `--duration` `--sensor-stall-seconds` `--record-topics` | 在线传感器参数 |
 | `--rate` | 回放速率 |
 | `--setup` | 工作区 `install/setup.bash` |
 | `--rviz` / `--no-rviz` | 是否启动 RViz |
 | `--pgo` / `--no-pgo` | 是否启用外部 PGO |
-| `--lidar-mask a,b,c,d,e,f` | 遮挡屏蔽（度/米） |
+| `--lidar-mask=<a,b,c,d,e,f>` | 遮挡屏蔽（度/米）。负数方位角必须用 `=` 形式；空格形式会被 CLI 自动归一化 |
 | `--dry-run` | 只输出 JSON 计划，不启动节点、不写文件 |
 
 输出约定：
@@ -496,7 +503,7 @@ eval/metrics.txt eval/metrics.json manifest.yaml   checksums.sha256   README.md
 | 用例 | 断言 |
 |---|---|
 | 全部按钮存在 | 17 个按钮文本齐全（§5/§6） |
-| 三种模式 | 下拉数据为 `live / bag / optimize` |
+| 四种模式 | 下拉数据为 `live / record / bag / optimize` |
 | live 控件存在 | Livox 配置、设备、频率（4 项）、frame、时长、停摆、附加话题 |
 | optimize 控件存在 | 包路径、两个 voxel、三个复选框 |
 | 模式切换可见性 | live 显示 live 组、隐藏 optimize 组；optimize 反之 |

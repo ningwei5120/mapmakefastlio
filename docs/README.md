@@ -83,21 +83,26 @@ bash scripts/mapping_console.sh                            # 建图/优化控制
   CloudCompare 2.11.3（`cloudcompare`）原生支持 PLY、不支持 PCD；如需在
   CloudCompare 中查看，可用优化器的 `--ascii` 生成 `*_ascii.ply`，或先转换格式。
 
-### 建图/优化控制台（三种模式，全部按钮）
+### 建图/优化控制台（四种模式，全部按钮）
 
-模式下拉切换：**在线传感器建图（live）** / **数据集建图（bag）** / **离线优化（optimize）**。
+模式下拉切换：**在线传感器建图（live）** / **录制数据集（record）** / **数据集建图（bag）** / **离线优化（optimize）**。
 
 通用按钮：
 
 | 按钮 | 作用 |
 |---|---|
 | 预览计划（dry-run） | 调用 CLI `--dry-run`，弹窗显示完整命令与计划 JSON，不启动任何节点 |
-| 开始建图 / 停止 | 启动/中止 `scripts/run_mapping.sh` 会话（独立 ROS domain 89） |
-| 结束录制（在线） | 在线模式专用，调用 `/mapping/session/finish` 关闭 raw_bag 并自动导出 |
-| 打开输出目录 | 打开建图输出目录 |
+| 开始建图（record 模式文案为「开始录制数据集」） / 停止 | 启动/中止 `scripts/run_mapping.sh` 会话（独立 ROS domain 89） |
+| 结束录制（在线） | 在线建图/录制数据集模式专用，调用 `/mapping/session/finish` 关闭 raw_bag（在线建图随后自动导出） |
+| 打开输出目录 | 打开建图输出目录（留空时自动识别 CLI 生成的时间戳目录） |
 | 刷新话题 | 查询 domain 89 的话题列表（只读视图） |
 | 打开 RViz / 关闭 RViz | 以 domain 89 启动/关闭 RViz（显示建图话题） |
-| 关闭所有 ROS 节点 | 清理本机映射相关进程（含 rosbag2、驱动、RViz） |
+| 关闭所有 ROS 节点 | 清理本机映射相关进程（含 rosbag2、驱动、RViz）并复位界面状态 |
+
+录制数据集（record）模式：复用在线传感器设置与输出目录，仅录制 `/livox/lidar`、`/livox/imu`
+（及附加录制话题）到 `<输出>/raw_bag`，不启动 FAST-LIVO2 建图、不导出 map_package；
+结束方式与在线建图相同（按钮调用 `/mapping/session/finish`、停止文件或自动结束秒数）。
+该模式不显示屏蔽/RViz/PGO 控件，开始按钮文案为「开始录制数据集」。
 
 在线传感器模式控件：Livox 配置 JSON（选择配置）、设备标签（bunker_v1/yhs_v1）、
 发布频率（5/10/20/50 Hz）、frame_id、自动结束秒数（0=手动）、IMU 停摆超时、
