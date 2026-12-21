@@ -63,6 +63,11 @@ def inspect_live_config(path, lidar_topic=DEFAULT_LIDAR_TOPIC, imu_topic=DEFAULT
     else:
         mid360s = document.get('Mid360s')
         if not isinstance(mid360s, dict):
+            if isinstance(document.get('Avia2'), dict):
+                raise PreflightError(
+                    'Livox config uses the Avia2 section; the bundled livox_ros_driver2 '
+                    'SDK2 parser supports only HAP/MID360/Mid360s sections '
+                    '(see configs/livox/README.md)')
             raise PreflightError('Livox config has neither "MID360" nor "Mid360s" section '
                                  '(single middle-range lidar is required)')
         hosts = mid360s.get('host_net_info')

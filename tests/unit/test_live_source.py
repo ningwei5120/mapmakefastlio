@@ -1,5 +1,6 @@
 """在线传感器预检单测（live_source）：Livox JSON 校验与拒绝路径。"""
 import json
+from pathlib import Path
 
 import pytest
 
@@ -98,3 +99,22 @@ def test_neither_section_rejected(tmp_path):
     path.write_text(json.dumps({'lidar_configs': [{'ip': '192.168.1.179'}]}), encoding='utf-8')
     with pytest.raises(PreflightError, match='neither'):
         inspect_live_config(path)
+
+
+def test_avia2_section_has_explicit_driver_hint(tmp_path):
+    path = tmp_path / 'avia.json'
+    path.write_text(json.dumps({'Avia2': {'host_net_info': [{'host_ip': '192.168.1.5'}]},
+                                'lidar_configs': [{'ip': '192.168.1.12'}]}), encoding='utf-8')
+    with pytest.raises(PreflightError, match='Avia2 section.*HAP/MID360/Mid360s'):
+        inspect_live_config(path)
+
+
+def test_repo_default_livox_configs_are_preflighted():
+    root = Path(__file__).resolve().parents[2] / 'configs' / 'livox'
+    for name in ('MID360_config.json', 'MID360s_config.json'):
+        source = inspect_live_config(root / name)
+        assert (source.host_ip, source.lidar_ip) == ('192.168.1.5', '192.168.1.12')
+    avia = json.loads((root / 'AVIA_config.json').read_text(encoding='utf-8'))
+    assert 'Avia2' in avia
+    with pytest.raises(PreflightError, match='Avia2'):
+        inspect_live_config(root / 'AVIA_config.json')

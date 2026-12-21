@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -281,7 +282,8 @@ class Console(QMainWindow):
         rows = QGridLayout()
         rows.addWidget(QLabel('Livox 配置 JSON'), 0, 0)
         self.livox_edit = QLineEdit()
-        self.livox_edit.setPlaceholderText('必填：MID360_config.json（含 host/lidar IP）')
+        self.livox_edit.setPlaceholderText('必填：MID360_config.json / MID360s_config.json '
+                                           '（项目内默认样例见 configs/livox/）')
         rows.addWidget(self.livox_edit, 0, 1, 1, 2)
         browse = QPushButton('选择配置')
         browse.clicked.connect(self._choose_livox)
@@ -754,14 +756,19 @@ class Console(QMainWindow):
         self.process.setProcessChannelMode(QProcess.MergedChannels)
         self.process.readyReadStandardOutput.connect(self._read_output)
         self.process.finished.connect(self._finished)
-        self.process.start('bash', ['-lc', shlex.join(args)])
+        self.process.start('bash', ['-lc', 'exec ' + shlex.join(args)])
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.finish_button.setEnabled(self.current_mode() == 'live')
 
     def _stop(self):
         if self.process is not None:
-            self.process.terminate()
+            # SIGINT（等同 Ctrl+C）让 ros2 launch 优雅关闭子节点；
+            # SIGTERM 会直接杀死 launch，遗留孤儿节点占用 topics/服务。
+            try:
+                os.kill(self.process.processId(), signal.SIGINT)
+            except (OSError, ValueError, ProcessLookupError):
+                self.process.terminate()
             self.state_label.setText('正在停止')
 
     def _finish_live(self):
@@ -884,8 +891,21 @@ class Console(QMainWindow):
             self.statusBar().showMessage(
                 f'{mode} | {pgo} | {rviz} | {mask} | 输出: {output}')
 
+    def _detected_output(self) -> str:
+        """输出目录留空时，CLI 会在日志打印 `Output: <dir>`；据此轮询会话状态。"""
+        text = self.output_edit.text().strip()
+        if text:
+            return text
+        import re
+        match = re.search(r'^Output: (.+)$', self.log.toPlainText(), re.M)
+        if match:
+            candidate = Path(match.group(1).strip())
+            if (candidate / 'session.json').is_file():
+                return str(candidate)
+        return ''
+
     def _poll_session(self):
-        output = self.output_edit.text().strip()
+        output = self._detected_output()
         if not output or self.current_mode() == 'optimize':
             return
         session = Path(output) / 'session.json'

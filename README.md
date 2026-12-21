@@ -38,7 +38,7 @@ bash scripts/optimize_map_package.sh run --package "<output>/map_package" --asci
 | `external/` | 锁定外部依赖（fastlivo2 overlay、HBA toolkit，只读引用） |
 | `interfaces/` | 消息契约（KeyframeArray 等） |
 | `apps/` | studio（PCL/Qt5 查看器）、console（PyQt5 建图控制台） |
-| `configs/` | 默认后端与 profile 模板（全部相对路径） |
+| `configs/` | 默认后端与 profile 模板（全部相对路径）；`configs/livox/` 保留 MID360、AVIA、MID360s 三种机型的 Livox 驱动默认配置 JSON |
 | `scripts/` | 五个入口脚本 + 构建/launch 环境脚本 |
 | `tests/` | unit / contract / e2e（合成 + 真实数据） |
 | `docs/` | 用户手册与 REBUILD_REPORT |
