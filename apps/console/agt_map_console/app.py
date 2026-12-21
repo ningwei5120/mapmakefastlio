@@ -713,7 +713,29 @@ class Console(QMainWindow):
             args.extend(['--lidar-mask', self._mask_argument()])
         if dry_run:
             args.append('--dry-run')
+        problem = self._output_dir_problem()
+        if problem:
+            QMessageBox.warning(self, '提示', problem)
+            return None
         return args
+
+    def _output_dir_problem(self) -> str | None:
+        """输出目录已存在且非空时提前拦截（CLI preflight 拒绝覆盖已有内容）。"""
+        text = self.output_edit.text().strip()
+        if not text:
+            return None  # 留空由 CLI 自动生成时间戳目录
+        path = Path(text).expanduser()
+        if not path.exists():
+            return None
+        if not path.is_dir():
+            return f'输出位置已存在且不是目录：{text}；请选择新的目录或留空自动生成。'
+        try:
+            next(path.iterdir())
+        except StopIteration:
+            return None
+        return (f'输出目录已存在且非空：{text}\n'
+                'preflight 会拒绝覆盖已有内容。请留空（自动生成时间戳目录），'
+                '或选择一个新目录。')
 
     def _build_optimize_arguments(self) -> list[str] | None:
         script = self.root / 'scripts' / 'optimize_map_package.sh'
@@ -977,7 +999,10 @@ class Console(QMainWindow):
         if proc is self.sensor_process:
             self.sensor_process = None
         try:
-            self.log.append(f'\n[传感器进程结束，退出码 {code}]')
+            note = ''
+            if code in (11, -11):
+                note = '（驱动关闭时的已知退出崩溃，不影响录制/建图流程）'
+            self.log.append(f'\n[传感器进程结束，退出码 {code}]{note}')
             self._sync_sensor_button()
         except RuntimeError:  # 窗口已销毁（退出清理阶段）
             pass

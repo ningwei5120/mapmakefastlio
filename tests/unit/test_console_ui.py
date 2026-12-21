@@ -291,6 +291,45 @@ def test_probe_sensor_ip_warns_without_config(window, monkeypatch):
     window._probe_sensor_ip()  # 不抛异常即可
 
 
+def test_output_dir_problem_detects_nonempty_and_allows_new(window, tmp_path):
+    window.output_edit.setText(str(tmp_path / 'new_run'))
+    assert window._output_dir_problem() is None  # 尚不存在 → 可以
+    empty = tmp_path / 'empty_dir'
+    empty.mkdir()
+    window.output_edit.setText(str(empty))
+    assert window._output_dir_problem() is None  # 空目录 → 可以
+    window.output_edit.setText('')  # 留空自动时间戳目录 → 可以
+    assert window._output_dir_problem() is None
+    used = tmp_path / 'used'
+    used.mkdir()
+    (used / 'session.json').write_text('{}', encoding='utf-8')
+    window.output_edit.setText(str(used))
+    problem = window._output_dir_problem()
+    assert '非空' in problem and str(used) in problem and '时间戳' in problem
+    not_dir = tmp_path / 'file.txt'
+    not_dir.write_text('x', encoding='utf-8')
+    window.output_edit.setText(str(not_dir))
+    assert '不是目录' in window._output_dir_problem()
+
+
+def test_start_blocked_when_output_not_empty(window, monkeypatch, tmp_path):
+    from PyQt5.QtWidgets import QMessageBox
+    from tests.unit.test_live_source import _config
+    captured = {}
+    monkeypatch.setattr(QMessageBox, 'warning',
+                        lambda parent, title, text, *a, **k: captured.__setitem__(
+                            'text', text) or QMessageBox.Ok)
+    window.mode_combo.setCurrentIndex(0)
+    window.livox_edit.setText(str(_config(tmp_path)))
+    used = tmp_path / 'data'
+    used.mkdir()
+    (used / 'session.json').write_text('{}', encoding='utf-8')
+    window.output_edit.setText(str(used))
+    assert window._build_mapping_arguments() is None
+    assert '非空' in captured['text']
+    assert window._build_mapping_arguments(dry_run=True) is None  # 预览同样拦截
+
+
 def test_sensor_button_disabled_while_mapping(window):
     window.process = object()  # 模拟建图会话运行中
     window._sync_sensor_button()
