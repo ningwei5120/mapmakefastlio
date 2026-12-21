@@ -825,12 +825,54 @@ class Console(QMainWindow):
         self.sensor_button.setEnabled(self.process is None)
         self._update_status_bar()
 
+    @staticmethod
+    def _livox_host_ip(config: str) -> str | None:
+        """从 Livox 配置 JSON 解析 host IP（MID360 对象 / Mid360s·Avia2 列表）。"""
+        try:
+            document = json.loads(Path(config).read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        for section in ('MID360', 'Mid360s', 'Avia2'):
+            body = document.get(section)
+            if not isinstance(body, dict):
+                continue
+            host = body.get('host_net_info')
+            if isinstance(host, dict):
+                return host.get('cmd_data_ip')
+            if isinstance(host, list) and host and isinstance(host[0], dict):
+                return host[0].get('host_ip')
+        return None
+
+    @staticmethod
+    def _host_ip_owned(ip: str) -> bool:
+        """该 IP 是否属于本机任一网卡（UDP 绑定探测，无需发包）。"""
+        import socket
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            probe.bind((ip, 0))
+            return True
+        except OSError:
+            return False
+        finally:
+            probe.close()
+
     def _sensor_command(self) -> str | None:
         config = self.livox_edit.text().strip()
         if not config or not Path(config).is_file():
             QMessageBox.warning(self, '提示',
                                 '打开传感器前需要先选择 Livox 配置 JSON'
                                 '（项目内默认样例见 configs/livox/）。')
+            return None
+        host_ip = self._livox_host_ip(config)
+        if host_ip and not self._host_ip_owned(host_ip):
+            QMessageBox.warning(
+                self, '提示',
+                f'Livox 配置里的 host IP {host_ip} 不属于本机任何网卡，'
+                '驱动会 bind failed。\n'
+                '请改用与现场网络匹配的配置（本机实机配置：'
+                'configs/livox/MID360s_lab_config.json，'
+                'host 192.168.1.50 / lidar 192.168.1.179；'
+                '或按 ip -br addr 把 host IP 改成雷达网卡的地址）。')
             return None
         freq = float(self.freq_combo.currentData())
         frame = self.frame_edit.text().strip() or 'livox_frame'

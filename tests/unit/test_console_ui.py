@@ -5,7 +5,9 @@
 - live / bag / optimize 三组参数构建逻辑；
 - dry-run 预览参数追加。
 """
+import json
 import os
+from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -197,6 +199,41 @@ def test_sensor_command_warns_without_config(window, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: None)
     window.livox_edit.setText('/nonexistent/livox.json')
     assert window._sensor_command() is None
+
+
+def test_sensor_command_warns_when_host_ip_not_local(window, monkeypatch, tmp_path):
+    """官方默认模板 host 192.168.1.5 不属于本机时应给出明确警告而不是 bind failed。"""
+    from PyQt5.QtWidgets import QMessageBox
+    captured = {}
+    monkeypatch.setattr(QMessageBox, 'warning',
+                        lambda parent, title, text, *a, **k: captured.__setitem__('text', text))
+    config = tmp_path / 'MID360s_default.json'
+    config.write_text(json.dumps({
+        'lidar_summary_info': {'lidar_type': 8},
+        'Mid360s': {'host_net_info': [{'host_ip': '192.0.2.1'}]},  # TEST-NET，必不属于本机
+        'lidar_configs': [{'ip': '192.168.1.12'}],
+    }), encoding='utf-8')
+    window.livox_edit.setText(str(config))
+    assert window._sensor_command() is None
+    assert '192.0.2.1' in captured['text'] and '不属于本机' in captured['text']
+    assert 'MID360s_lab_config.json' in captured['text']
+
+
+def test_livox_host_ip_parses_object_and_list_sections(window):
+    assert window._livox_host_ip(
+        str(Path(__file__).resolve().parents[2] / 'configs' / 'livox' / 'MID360_config.json')
+    ) == '192.168.1.5'
+    assert window._livox_host_ip(
+        str(Path(__file__).resolve().parents[2] / 'configs' / 'livox' / 'MID360s_lab_config.json')
+    ) == '192.168.1.50'
+    assert window._livox_host_ip(
+        str(Path(__file__).resolve().parents[2] / 'configs' / 'livox' / 'AVIA_config.json')
+    ) == '192.168.1.5'
+
+
+def test_host_ip_owned_loopback(window):
+    assert window._host_ip_owned('127.0.0.1')
+    assert not window._host_ip_owned('192.0.2.1')
 
 
 def test_sensor_button_disabled_while_mapping(window):

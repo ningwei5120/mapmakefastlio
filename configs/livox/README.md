@@ -9,6 +9,7 @@
 | `MID360_config.json` | `MID360` | 8（Livox 系列 SDK2） | Livox MID-360（HAP 类端口布局，`host_net_info` 为对象） |
 | `AVIA_config.json` | `Avia2` | 8（Livox 系列 SDK2） | Livox Avia 家族（`host_net_info` 为列表） |
 | `MID360s_config.json` | `Mid360s` | 8（Livox 系列 SDK2） | Livox MID-360s（`host_net_info` 为列表） |
+| `MID360s_lab_config.json` | `Mid360s` | 8（Livox 系列 SDK2） | 本机实机验证过的 MID-360s 配置（host `192.168.1.50` / lidar `192.168.1.179`） |
 
 默认 IP（官方模板值，**用于实机前必须改成现场网络**）：
 
