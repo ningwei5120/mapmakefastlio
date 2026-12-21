@@ -20,6 +20,7 @@ from pipeline.mapping.snapshot import prepare_backend_snapshot
 from pipeline.mapping.preflight import inspect_dataset, parse_bool, validate_number
 from pipeline.mapping.session_state import create_session, mark_session, playback_action
 from pipeline.mapping.session_lock import acquire_domain_lease
+from pipeline.mapping.frame_tf import sensor_extrinsic_tf_node
 
 
 def _raise_launch_error(_context, message):
@@ -284,6 +285,7 @@ def launch_session(context):
     ]
     actions.extend(RegisterEventHandler(OnProcessExit(target_action=node, on_exit=critical_exit(label)))
                    for node, label in zip(nodes, labels))
+    actions.append(sensor_extrinsic_tf_node(sensor, use_sim_time=True))
     actions.extend(nodes)
     if options['start_rviz']:
         actions.append(Node(

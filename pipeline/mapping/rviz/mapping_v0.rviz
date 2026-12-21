@@ -15,34 +15,116 @@ Visualization Manager:
       Plane: XY
       Plane Cell Count: 40
       Reference Frame: <Fixed Frame>
-    - Class: rviz_default_plugins/PointCloud2
+    - Class: rviz_default_plugins/TF
       Enabled: true
-      Name: LIO Registered Cloud
-      Topic:
-        Depth: 5
-        Durability Policy: Volatile
-        History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /cloud_registered_lidar
-      Size (Pixels): 2
-      Style: Points
+      Frame Timeout: 15
+      Marker Scale: 0.6
+      Name: TF
+      Show Arrows: true
+      Show Axes: true
+      Show Names: false
+      Update Interval: 0
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 255; 255
       Color Transformer: Intensity
-      Decay Time: 20
-    - Class: rviz_default_plugins/PointCloud2
+      Decay Time: 15
       Enabled: true
-      Name: Frontend Body Cloud
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Min Color: 0; 0; 0
+      Name: Registered Cloud (world)
+      Position Transformer: XYZ
+      Queue Size: 10
+      Selectable: true
+      Size (Pixels): 2
+      Size (m): 0.01
+      Style: Points
       Topic:
         Depth: 5
         Durability Policy: Volatile
         History Policy: Keep Last
-        Reliability Policy: Best Effort
-        Value: /mapping/frontend/cloud
+        Reliability Policy: Reliable
+        Value: /cloud_registered
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 255; 255
+      Color Transformer: Intensity
+      Decay Time: 1
+      Enabled: true
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Min Color: 0; 0; 0
+      Name: LIO Lidar Cloud (lidar frame)
+      Position Transformer: XYZ
+      Queue Size: 10
+      Selectable: true
       Size (Pixels): 2
+      Size (m): 0.01
       Style: Points
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /cloud_registered_lidar
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
+    - Alpha: 1
+      Autocompute Intensity Bounds: true
+      Autocompute Value Bounds:
+        Max Value: 10
+        Min Value: -10
+        Value: true
+      Axis: Z
+      Channel Name: intensity
+      Class: rviz_default_plugins/PointCloud2
+      Color: 255; 255; 255
       Color Transformer: AxisColor
-      Decay Time: 10
+      Decay Time: 1
+      Enabled: true
+      Invert Rainbow: false
+      Max Color: 255; 255; 255
+      Min Color: 0; 0; 0
+      Name: Frontend Body Cloud
+      Position Transformer: XYZ
+      Queue Size: 10
+      Selectable: true
+      Size (Pixels): 2
+      Size (m): 0.01
+      Style: Points
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /mapping/frontend/cloud
+      Use Fixed Frame: true
+      Use rainbow: true
+      Value: true
     - Class: rviz_default_plugins/Path
       Enabled: true
+      Line Style: Lines
+      Line Width: 0.05
+      Color: 0; 255; 0
       Name: Frontend Trajectory
       Topic:
         Depth: 5
@@ -50,29 +132,44 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /mapping/frontend/path
-      Color: 0; 255; 0
+    - Class: rviz_default_plugins/Path
+      Enabled: true
       Line Style: Lines
       Line Width: 0.05
-    - Class: rviz_default_plugins/Odometry
-      Enabled: true
-      Name: Frontend Odometry
+      Color: 0; 200; 255
+      Name: LIO Native Path
       Topic:
         Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /path
+    - Class: rviz_default_plugins/Odometry
+      Enabled: true
+      Color: 255; 200; 0
+      Keep: 200
+      Name: Frontend Odometry
+      Position Tolerance: 0.01
+      Angle Tolerance: 0.1
+      Topic:
+        Depth: 20
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /mapping/frontend/odometry
-      Color: 255; 200; 0
     - Class: rviz_default_plugins/Odometry
       Enabled: true
-      Name: Backend Map Pose
+      Color: 255; 90; 90
+      Keep: 200
+      Name: LIO Native Odometry
+      Position Tolerance: 0.01
+      Angle Tolerance: 0.1
       Topic:
         Depth: 5
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
-        Value: /mapping/backend/map_pose
-      Color: 255; 90; 90
+        Value: /aft_mapped_to_init
     - Class: rviz_default_plugins/MarkerArray
       Enabled: true
       Name: Lidar Occluder Mask
@@ -91,13 +188,21 @@ Visualization Manager:
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /pgo/loop_markers
-    - Class: rviz_default_plugins/TF
+    - Class: rviz_default_plugins/Pose
       Enabled: true
-      Name: TF
+      Name: Backend Map Pose
+      Color: 90; 255; 90
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /mapping/backend/map_pose
   Enabled: true
   Global Options:
     Background Color: 48; 48; 48
-    Fixed Frame: odom
+    # FAST-LIVO2 的 world 帧；TF 链：camera_init -> livox_imu -> lidar_link
+    Fixed Frame: camera_init
     Frame Rate: 30
   Name: root
   Tools:

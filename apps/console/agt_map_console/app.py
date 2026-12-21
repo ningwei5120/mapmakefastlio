@@ -22,7 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from pipeline.mapping.livox_probe import format_probe_report, probe_sensor_ip
+from pipeline.mapping.livox_probe import (format_probe_report, host_ip_owned,
+                                          parse_livox_config, probe_sensor_ip)
 
 from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices
@@ -81,6 +82,7 @@ ROS_NODE_PATTERNS = (
     'mapping_wait_ready', 'mapping_export_verified', 'lidar_mask_node',
     'mapping_live_supervisor', 'livox_ros_driver2_node', 'pgo_backend_node',
     'pgo_node', 'rosbag2_player', 'ros2 bag record', 'rviz2',
+    'mapping_sensor_extrinsic',
 )
 
 FINISH_SERVICE = '/mapping/session/finish'
@@ -285,8 +287,9 @@ class Console(QMainWindow):
         rows = QGridLayout()
         rows.addWidget(QLabel('Livox 配置 JSON'), 0, 0)
         self.livox_edit = QLineEdit()
-        self.livox_edit.setPlaceholderText('必填：MID360_config.json / MID360s_config.json '
+        self.livox_edit.setPlaceholderText('必填：MID360_config.json / MID360s_lab_config.json '
                                            '（项目内默认样例见 configs/livox/）')
+        self.livox_edit.setText(self._default_livox_config())
         rows.addWidget(self.livox_edit, 0, 1, 1, 2)
         browse = QPushButton('选择配置')
         browse.clicked.connect(self._choose_livox)
@@ -1007,6 +1010,31 @@ class Console(QMainWindow):
         except RuntimeError:  # 窗口已销毁（退出清理阶段）
             pass
 
+    def _default_livox_config(self) -> str:
+        """预选第一个 host IP 属于本机网卡的配置；都没有时留空。"""
+        directory = self.root / 'configs' / 'livox'
+        try:
+            candidates = sorted(directory.glob('*.json'))
+        except OSError:
+            return ''
+        for candidate in candidates:
+            try:
+                info = parse_livox_config(candidate)
+            except ValueError:
+                continue
+            if host_ip_owned(info['host_ip']):
+                return str(candidate)
+        return ''
+
+    def _rviz_command(self) -> str:
+        config = self.root / 'pipeline' / 'mapping' / 'rviz' / 'mapping_v0.rviz'
+        # 回放会话运行在 bag 时间轴上；RViz 必须同用 sim time，否则 TF 全是
+        # 「extrapolation into the future」而看不到任何数据。
+        extra = ' --ros-args -p use_sim_time:=true' if self.current_mode() == 'bag' else ''
+        return (f'source /opt/ros/humble/setup.bash && '
+                f'source "{setup_script(self.root)}" && '
+                f'exec ros2 run rviz2 rviz2 -d "{config}"{extra}')
+
     def _toggle_rviz(self):
         if self.rviz_process is not None and self.rviz_process.state() != QProcess.NotRunning:
             self.rviz_process.terminate()
@@ -1014,11 +1042,16 @@ class Console(QMainWindow):
             self.log.append('已关闭 RViz')
             self._update_status_bar()
             return
-        config = self.root / 'pipeline' / 'mapping' / 'rviz' / 'mapping_v0.rviz'
-        command = (f'source /opt/ros/humble/setup.bash && '
-                   f'source "{setup_script(self.root)}" && exec ros2 run rviz2 rviz2 -d "{config}"')
+        if not (self.root / 'pipeline' / 'mapping' / 'rviz' / 'mapping_v0.rviz').is_file():
+            QMessageBox.critical(self, '错误', f'RViz 配置缺失：{self.root}/pipeline/mapping/rviz/'
+                                               'mapping_v0.rviz')
+            return
+        command = self._rviz_command()
         self.rviz_process = QProcess(self)
         self.rviz_process.setProcessChannelMode(QProcess.MergedChannels)
+        self.rviz_process.readyReadStandardOutput.connect(
+            lambda: self._read_rviz_output(self.rviz_process))
+        self.rviz_process.finished.connect(self._rviz_finished)
         env = QProcessEnvironment.systemEnvironment()
         env.insert('ROS_DOMAIN_ID', '89')          # 与建图会话同一隔离域
         env.insert('ROS_LOCALHOST_ONLY', '1')
@@ -1030,6 +1063,18 @@ class Console(QMainWindow):
         self.rviz_button.setText('关闭 RViz')
         self.log.append('已启动 RViz（ROS domain 89，显示建图话题）')
         self._update_status_bar()
+
+    def _read_rviz_output(self, proc: QProcess):
+        data = bytes(proc.readAllStandardOutput()).decode(errors='replace')
+        self.log.insertPlainText(data)
+
+    def _rviz_finished(self, _code, _status):
+        try:
+            self.rviz_process = None
+            self.rviz_button.setText('打开 RViz')
+            self._update_status_bar()
+        except RuntimeError:  # 窗口已销毁
+            pass
 
     def _kill_ros_nodes(self):
         if QMessageBox.question(self, '确认', '将结束本机所有映射相关 ROS 节点/回放进程，'

@@ -33,6 +33,7 @@ from .session_launch import _raise_launch_error, lidar_mask_nodes, parse_lidar_m
 from .session_lock import acquire_domain_lease
 from .snapshot import prepare_backend_snapshot
 from .session_state import create_session, mark_session
+from .frame_tf import sensor_extrinsic_tf_node
 
 
 def raw_record_command(output, lidar_topic, imu_topic, extra_topics=()):
@@ -292,6 +293,7 @@ def launch_live_session(context):
         OnProcessExit(target_action=node, on_exit=critical_exit(label)))
         for node, label in zip(nodes, labels))
     actions.append(driver)
+    actions.append(sensor_extrinsic_tf_node(sensor))
     actions.extend(nodes)
     if options['start_rviz']:
         actions.append(Node(

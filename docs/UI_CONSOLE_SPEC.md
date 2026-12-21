@@ -286,7 +286,14 @@ bash -lc 'source /opt/ros/humble/setup.bash && source "<setup>" && exec ros2 run
 ```
 
   环境：注入 `ROS_DOMAIN_ID=89`、`ROS_LOCALHOST_ONLY=1`；移除 `SNAP`、`SNAP_LIBRARY_PATH`、`GTK_PATH`、`GTK_EXE_PREFIX`、`GIO_MODULE_DIR`、`GTK_IM_MODULE_FILE`（避免 snap 版 RViz 库冲突）。
+  回放（数据集）模式下追加 `--ros-args -p use_sim_time:=true`，与 bag 时钟对齐（否则 TF 查询全部落在「未来」而看不到任何数据）。
   按钮文字变 `关闭 RViz`，日志 `已启动 RViz（ROS domain 89，显示建图话题）`。
+
+  RViz 配置 `mapping_v0.rviz` 的 Fixed Frame 为 `camera_init`；TF 链由 FAST-LIVO2 的
+  `camera_init -> livox_imu`（动态）与 launch 补发的 `livox_imu -> lidar_link`（静态外参）组成。
+  显示话题：`/cloud_registered`、`/cloud_registered_lidar`、`/mapping/frontend/cloud`、
+  `/mapping/frontend/path`、`/mapping/frontend/odometry`、`/path`、`/aft_mapped_to_init`、
+  `/livox/mask_markers`、`/pgo/loop_markers`、`/mapping/backend/map_pose`。
 
 ### 6.7 关闭所有 ROS 节点
 

@@ -77,6 +77,14 @@ def prepare_backend_snapshot(profile, output, *, lidar_topic, imu_topic, use_sim
     parameters['common']['lid_topic'] = lidar_topic
     parameters['common']['imu_topic'] = imu_topic
     parameters['use_sim_time'] = bool(use_sim_time)
+    # 原生 frames 与 profile 保持一致：FAST-LIVO2 用它们广播 TF（world→body）
+    # 并给 odom/点云打 frame_id；不一致会让 RViz 找不到 body/lidar 帧。
+    frames = parameters.setdefault('frames', {})
+    if not isinstance(frames, dict):
+        raise ProfileError('native config frames section must be a mapping')
+    frames['world_frame'] = str(profile['mapping']['map_frame'])
+    frames['body_frame'] = str(sensor['body_frame'])
+    frames['lidar_frame'] = str(sensor['lidar_frame'])
     # ROS 参数数组与适配器标量均为 double；统一数值拼写，不变换几何。
     for key in ('extrinsic_T', 'extrinsic_R'):
         parameters['extrin_calib'][key] = [float(value) for value in parameters['extrin_calib'][key]]
