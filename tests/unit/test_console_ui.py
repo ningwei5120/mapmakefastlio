@@ -34,7 +34,7 @@ def window(qapp):
 REQUIRED_BUTTONS = (
     '预览计划（dry-run）', '开始建图', '停止', '结束录制（在线）', '打开输出目录',
     '运行优化', '停止优化', '查看指标', '校验证据包', '打开证据包',
-    '刷新话题', '打开传感器', '打开 RViz', '关闭所有 ROS 节点',
+    '刷新话题', '检测传感器 IP', '打开传感器', '打开 RViz', '关闭所有 ROS 节点',
     '选择位置', '选择配置', '选择数据集', '选择包',
 )
 
@@ -234,6 +234,61 @@ def test_livox_host_ip_parses_object_and_list_sections(window):
 def test_host_ip_owned_loopback(window):
     assert window._host_ip_owned('127.0.0.1')
     assert not window._host_ip_owned('192.0.2.1')
+
+
+def test_probe_sensor_ip_reports_ok(window, monkeypatch, tmp_path):
+    from PyQt5.QtWidgets import QMessageBox
+    import apps.console.agt_map_console.app as app_module
+    captured = {}
+    monkeypatch.setattr(QMessageBox, 'information',
+                        lambda parent, title, text, *a, **k: captured.update(
+                            title=str(title), text=str(text)) or QMessageBox.Ok)
+    monkeypatch.setattr(QMessageBox, 'warning',
+                        lambda parent, title, text, *a, **k: captured.update(
+                            warning=str(text)) or QMessageBox.Ok)
+    monkeypatch.setattr(app_module, 'probe_sensor_ip', lambda config: {
+        'config': str(config), 'section': 'Mid360s',
+        'host_ip': '192.168.1.50', 'lidar_ip': '192.168.1.179',
+        'host_owned': True, 'interface': 'enx0',
+        'lidar': {'dev': 'enx0', 'mac': 'ec:72:f7:da:ab:0b', 'state': 'REACHABLE'},
+        'neighbors': [], 'problems': [], 'ok': True,
+    })
+    config = tmp_path / 'c.json'
+    config.write_text('{}', encoding='utf-8')
+    window.livox_edit.setText(str(config))
+    window._probe_sensor_ip()
+    assert '检测通过' in captured['title']
+    assert 'ec:72:f7:da:ab:0b' in captured['text']
+    assert 'warning' not in captured
+    assert '检测传感器 IP' in window.log.toPlainText()
+
+
+def test_probe_sensor_ip_reports_problem(window, monkeypatch, tmp_path):
+    from PyQt5.QtWidgets import QMessageBox
+    import apps.console.agt_map_console.app as app_module
+    captured = {}
+    monkeypatch.setattr(QMessageBox, 'warning',
+                        lambda parent, title, text, *a, **k: captured.__setitem__(
+                            'text', text) or QMessageBox.Ok)
+    monkeypatch.setattr(app_module, 'probe_sensor_ip', lambda config: {
+        'config': str(config), 'section': 'Mid360s',
+        'host_ip': '192.168.1.5', 'lidar_ip': '192.168.1.12',
+        'host_owned': False, 'interface': None, 'lidar': None,
+        'neighbors': [], 'ok': False,
+        'problems': ['host IP 192.168.1.5 不属于本机任何网卡'],
+    })
+    config = tmp_path / 'c.json'
+    config.write_text('{}', encoding='utf-8')
+    window.livox_edit.setText(str(config))
+    window._probe_sensor_ip()
+    assert '192.168.1.5' in captured['text'] and '不属于本机' in captured['text']
+
+
+def test_probe_sensor_ip_warns_without_config(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: QMessageBox.Ok)
+    window.livox_edit.setText('')
+    window._probe_sensor_ip()  # 不抛异常即可
 
 
 def test_sensor_button_disabled_while_mapping(window):

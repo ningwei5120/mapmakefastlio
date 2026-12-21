@@ -22,6 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from pipeline.mapping.livox_probe import format_probe_report, probe_sensor_ip
+
 from PyQt5.QtCore import QProcess, QProcessEnvironment, Qt, QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
@@ -472,6 +474,9 @@ class Console(QMainWindow):
     def _actions_group(self) -> QWidget:
         group = QGroupBox('快捷操作')
         layout = QHBoxLayout(group)
+        self.probe_button = QPushButton('检测传感器 IP')
+        self.probe_button.setObjectName('accent')
+        self.probe_button.clicked.connect(self._probe_sensor_ip)
         self.sensor_button = QPushButton('打开传感器')
         self.sensor_button.setObjectName('accent')
         self.sensor_button.clicked.connect(self._toggle_sensor)
@@ -481,6 +486,7 @@ class Console(QMainWindow):
         self.kill_button = QPushButton('关闭所有 ROS 节点')
         self.kill_button.setObjectName('danger')
         self.kill_button.clicked.connect(self._kill_ros_nodes)
+        layout.addWidget(self.probe_button)
         layout.addWidget(self.sensor_button)
         layout.addWidget(self.rviz_button)
         layout.addWidget(self.kill_button)
@@ -814,6 +820,27 @@ class Console(QMainWindow):
             f'\n[结束录制服务] exit={code}\n'
             + bytes(proc.readAllStandardOutput()).decode(errors='replace')))
         self.log.append('请求结束在线录制（/mapping/session/finish）…')
+
+    def _probe_sensor_ip(self):
+        """检测传感器 IP：host IP 归属 → 网卡 → 雷达 ARP 邻居 → 线索列表。"""
+        config = self.livox_edit.text().strip()
+        if not config or not Path(config).is_file():
+            QMessageBox.warning(self, '提示',
+                                '检测前需要先选择 Livox 配置 JSON'
+                                '（项目内默认样例见 configs/livox/）。')
+            return
+        self.log.append(f'\n检测传感器 IP：{config} …')
+        try:
+            result = probe_sensor_ip(config)
+        except Exception as exc:  # noqa: BLE001 - 弹窗呈现探测失败原因
+            QMessageBox.critical(self, '检测失败', f'传感器 IP 检测失败：{exc}')
+            return
+        report = format_probe_report(result)
+        self.log.append(report)
+        if result['ok']:
+            QMessageBox.information(self, '传感器 IP 检测通过', report)
+        else:
+            QMessageBox.warning(self, '传感器 IP 检测发现问题', report)
 
     def _sensor_running(self) -> bool:
         return (self.sensor_process is not None
