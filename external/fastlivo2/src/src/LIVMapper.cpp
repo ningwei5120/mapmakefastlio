@@ -79,6 +79,7 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
   try_declare.template operator()<bool>("common.enable_image_processing", false);
   try_declare.template operator()<std::string>("frames.world_frame", "camera_init");
   try_declare.template operator()<std::string>("frames.body_frame", "aft_mapped");
+  try_declare.template operator()<std::string>("frames.lidar_frame", "lidar_link");
 
   try_declare.template operator()<bool>("vio.normal_en", true);
   try_declare.template operator()<bool>("vio.inverse_composition_en", false);
@@ -139,6 +140,7 @@ void LIVMapper::readParameters(rclcpp::Node::SharedPtr &node)
   this->node->get_parameter("common.enable_image_processing", enable_image_processing);
   this->node->get_parameter("frames.world_frame", world_frame);
   this->node->get_parameter("frames.body_frame", body_frame);
+  this->node->get_parameter("frames.lidar_frame", lidar_frame);
 
   this->node->get_parameter("vio.normal_en", normal_en);
   this->node->get_parameter("vio.inverse_composition_en", inverse_composition_en);
@@ -344,6 +346,7 @@ void LIVMapper::initializeSubscribersAndPublishers(rclcpp::Node::SharedPtr &node
     }
   }
   pubLaserCloudFullRes = this->node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered", 100);
+  pubLaserCloudLidar = this->node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_registered_lidar", 100);
   pubNormal = this->node->create_publisher<visualization_msgs::msg::MarkerArray>("/visualization_marker", 100);
   pubSubVisualMap = this->node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_visual_sub_map_before", 100);
   pubLaserCloudEffect = this->node->create_publisher<sensor_msgs::msg::PointCloud2>("/cloud_effected", 100);
@@ -632,6 +635,13 @@ void LIVMapper::handleLIO()
   PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
   int size = laserCloudFullRes->points.size();
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
+
+  // lidar-frame scan cloud for the normalization contract (/cloud_registered_lidar)
+  sensor_msgs::msg::PointCloud2 lidar_scan_msg;
+  pcl::toROSMsg(*laserCloudFullRes, lidar_scan_msg);
+  lidar_scan_msg.header.stamp = this->node->get_clock()->now();
+  lidar_scan_msg.header.frame_id = lidar_frame;
+  pubLaserCloudLidar->publish(lidar_scan_msg);
 
   for (int i = 0; i < size; i++) 
   {

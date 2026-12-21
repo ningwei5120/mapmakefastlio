@@ -10,7 +10,7 @@ backend:
   source_commit: 1e96f08f992aab57a7b738ad7964edff835caee2
   source_path: ../../external/fastlivo2/src
   config_path: ../../external/fastlivo2/config/lio_only_mid360.yaml
-  config_sha256: 64536dc53a5ac773405274dc20989efd2f45879fddef353a9677705901e25627
+  config_sha256: 29a9abf324690110a8be9a8ba47a0bc859c01a91e2594ef465ea005cecea4471
   setup_path: ../../external/fastlivo2/setup.bash
   required_executables:
     - ../../external/fastlivo2/bin/fastlivo_mapping
@@ -31,7 +31,7 @@ backend:
   output_status_topic: /mapping/frontend/status
   # 无 git 历史的来源固定手段（规格书 §4.2/§9.2）：FAST-LIVO2 源码关键文件哈希。
   source_files_sha256:
-    ../../external/fastlivo2/src/src/LIVMapper.cpp: 714bf906f7a67dc7814ec0f12d94fd84948fd1788a8a68d632900947a3f7b84e
+    ../../external/fastlivo2/src/src/LIVMapper.cpp: e763124d821d5c8816f87242139490d282695886e806800e9a529ef4aa96a025
     ../../external/fastlivo2/src/src/main.cpp: 2d1c871990279a804b9ec2c2e2caa6fdd8cf77db3763cf392b1088f09c5e56d1
     ../../external/fastlivo2/src/CMakeLists.txt: 96641c64ef6f3d740998d6b2ab0e7aa312e033bc0ff32f0bf37e6b01c2e03d82
     ../../external/fastlivo2/src/package.xml: 5ebef10a5c189be6df7f430392a1d4341b4a33de7dee33984eb19a19cb196f8c

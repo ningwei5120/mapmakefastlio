@@ -100,10 +100,11 @@ PY
 
 repin_profile() {
   python3 - "$PROFILE" <<'PY'
-import hashlib, sys, yaml
+import hashlib, re, sys, yaml
 from pathlib import Path
 profile = Path(sys.argv[1])
-doc = yaml.safe_load(profile.read_text(encoding='utf-8'))
+text = profile.read_text(encoding='utf-8')
+doc = yaml.safe_load(text)
 backend = doc['backend']
 base = profile.parent
 def sha(path):
@@ -111,20 +112,22 @@ def sha(path):
     h.update(Path(path).read_bytes())
     return h.hexdigest()
 config = (base / backend['config_path']).resolve()
-old = backend['config_sha256']
-backend['config_sha256'] = sha(config)
-print(f"[bootstrap] config_sha256: {old[:12]}… -> {backend['config_sha256'][:12]}…")
-recomputed = {}
-for rel in backend.get('source_files_sha256', {}):
+old = str(backend['config_sha256'])
+new_config = sha(config)
+text = re.sub(r'(config_sha256: )[0-9a-f]{64}', rf'\g<1>{new_config}', text, count=1)
+print(f"[bootstrap] config_sha256: {old[:12]}… -> {new_config[:12]}…")
+for rel, old_digest in backend.get('source_files_sha256', {}).items():
     path = (base / rel).resolve()
     if not path.is_file():
         print(f"[bootstrap] FAILED: source file missing: {path}", file=sys.stderr)
         sys.exit(2)
-    recomputed[rel] = sha(path)
-    print(f"[bootstrap] source_files_sha256[{rel}]: "
-          f"{backend['source_files_sha256'][rel][:12]}… -> {recomputed[rel][:12]}…")
-backend['source_files_sha256'] = recomputed
-profile.write_text(yaml.safe_dump(doc, sort_keys=True, allow_unicode=True), encoding='utf-8')
+    new_digest = sha(path)
+    text = re.sub(rf'({re.escape(Path(rel).name)}: )[0-9a-f]{{64}}',
+                  rf'\g<1>{new_digest}', text, count=1)
+    print(f"[bootstrap] source_files_sha256[{rel}]: {str(old_digest)[:12]}… -> {new_digest[:12]}…")
+profile.write_text(text, encoding='utf-8')
+# 重钉后必须与 YAML 解析结果一致（防止替换错位）。
+yaml.safe_load(text)
 print('[bootstrap] profile 已重钉')
 PY
 }
@@ -171,6 +174,7 @@ if [[ -n "$HBA$FASTLIVO2_INSTALL$FASTLIVO2_SRC$ADAPTER_INSTALL" ]]; then
     exit 0
   fi
   [[ $REPIN -eq 1 ]] && repin_profile
+  verify_profile_hashes
   echo "[bootstrap] 完成（覆盖模式）"
   exit 0
 fi
@@ -199,6 +203,5 @@ else
   fail "缺少软链：$BIN_LINK（运行 bash scripts/bootstrap_external.sh）"
 fi
 
-verify_profile_hashes
-[[ $REPIN -eq 1 ]] && repin_profile
+verify_profile_hashes || { [[ $REPIN -eq 1 ]] || exit 2; repin_profile; verify_profile_hashes; }
 echo "[bootstrap] OK (本地模式${CHECK:+ --check})"

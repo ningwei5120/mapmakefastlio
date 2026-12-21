@@ -215,6 +215,19 @@ def launch_live_session(context):
         return [LogInfo(msg='[2/4] Sensor streams live; recording raw bag and mapping'),
                 recorder, supervisor]
 
+    # frontend_map_exporter 是 nodes[2]：导出阶段必须存活；其余前端节点与驱动
+    # 在采集结束后主动停止，前端不再推流，导出前的静默窗口才能等到。
+    # PGO 节点（如启用）在导出阶段仍需要，不在停止范围内。
+    exporter_node = nodes[2]
+    stop_nodes = [driver, nodes[0], nodes[1], *mask_nodes]
+    capture_over = [False]
+
+    def stop_frontend():
+        return [EmitEvent(event=SignalProcess(
+            signal_number=signal.SIGINT,
+            process_matcher=(lambda action, target=target: action is target)))
+            for target in stop_nodes]
+
     def supervisor_exit(event, ctx):
         if ctx.is_shutdown:
             return []
@@ -235,7 +248,9 @@ def launch_live_session(context):
         mark_session(output, 'raw_bag_closed',
                      'Raw Livox recording closed; requesting verified export',
                      raw_bag=str(output / 'raw_bag'))
-        return [finalizer]
+        capture_over[0] = True
+        # 传感器驱动与前端节点停止推流，让 finalizer 的静默窗口可达成。
+        return stop_frontend() + [finalizer]
 
     def export_exit(event, ctx):
         if ctx.is_shutdown:
@@ -253,6 +268,9 @@ def launch_live_session(context):
     def critical_exit(label):
         def handler(event, ctx):
             if ctx.is_shutdown:
+                return []
+            if capture_over[0]:
+                # 采集结束后被主动停止的驱动/前端节点：预期退出，不判失败。
                 return []
             return fail(f'{label} exited unexpectedly ({event.returncode}); '
                         'stopping this live session')

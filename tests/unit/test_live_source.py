@@ -61,3 +61,40 @@ def test_custom_topics_rejected(tmp_path):
 def test_missing_file_rejected(tmp_path):
     with pytest.raises(PreflightError, match='does not exist'):
         inspect_live_config(tmp_path / 'nope.json')
+
+
+def _mid360s_config(tmp_path, host_ip='192.168.1.50', lidar_ip='192.168.1.179'):
+    document = {
+        'Mid360s': {'host_net_info': [{'host_ip': host_ip, 'cmd_data_port': 56101,
+                                       'push_msg_port': 56201, 'point_data_port': 56301,
+                                       'imu_data_port': 56401, 'log_data_port': 56501}]},
+        'lidar_configs': [{'ip': lidar_ip}],
+    }
+    path = tmp_path / 'MID360s_config.json'
+    path.write_text(json.dumps(document), encoding='utf-8')
+    return path
+
+
+def test_mid360s_config_supported(tmp_path):
+    source = inspect_live_config(_mid360s_config(tmp_path))
+    assert source.host_ip == '192.168.1.50'
+    assert source.lidar_ip == '192.168.1.179'
+
+
+def test_mid360s_multiple_host_ips_rejected(tmp_path):
+    document = {
+        'Mid360s': {'host_net_info': [{'host_ip': '192.168.1.50'},
+                                      {'host_ip': '192.168.1.51'}]},
+        'lidar_configs': [{'ip': '192.168.1.179'}],
+    }
+    path = tmp_path / 'bad.json'
+    path.write_text(json.dumps(document), encoding='utf-8')
+    with pytest.raises(PreflightError, match='one host IP'):
+        inspect_live_config(path)
+
+
+def test_neither_section_rejected(tmp_path):
+    path = tmp_path / 'empty.json'
+    path.write_text(json.dumps({'lidar_configs': [{'ip': '192.168.1.179'}]}), encoding='utf-8')
+    with pytest.raises(PreflightError, match='neither'):
+        inspect_live_config(path)

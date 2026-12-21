@@ -73,7 +73,7 @@ public:
   
   string root_dir;
   string lid_topic, imu_topic, seq_name, img_topic;
-  string world_frame, body_frame;
+  string world_frame, body_frame, lidar_frame;
   V3D extT;
   M3D extR;
 
@@ -171,6 +171,7 @@ public:
   // Compressed image subscriber
   rclcpp::Subscription<sensor_msgs::msg::CompressedImage>::SharedPtr sub_img_compressed;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudFullRes;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudLidar;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubNormal;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubSubVisualMap;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloudEffect;

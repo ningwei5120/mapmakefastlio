@@ -145,9 +145,12 @@ def launch_session(context):
                  'input_cloud_topic': backend['output_cloud_topic'],
                  'input_path_topic': backend['output_path_topic'],
                  # 回放模式里原始 CustomMsg/Imu 计数器不应订阅错误消息类型；
-                 # 将其停在 bag 中不存在的原始话题上。
-                 'input_lidar_topic': ('/livox/lidar' if odom_source else bag.lidar_topic),
-                 'input_imu_topic': ('/livox/imu' if odom_source else bag.imu_topic),
+                 # 将其停在 bag 中确定不存在的独立话题上（不能复用
+                 # /livox/lidar——有的录制 bag 恰好用它承载 PointCloud2）。
+                 'input_lidar_topic': ('/mapping/disabled/lidar_counter'
+                                       if odom_source else bag.lidar_topic),
+                 'input_imu_topic': ('/mapping/disabled/imu_counter'
+                                     if odom_source else bag.imu_topic),
                  'cloud_frame_mode': backend['output_cloud_frame_mode'],
                  'body_frame': sensor['body_frame'], 'lidar_frame': sensor['lidar_frame'],
                  'max_sync_slop_s': backend.get('max_cloud_odom_slop_s', 0.05),

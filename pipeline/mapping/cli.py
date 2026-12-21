@@ -197,7 +197,6 @@ def main(argv=None):
                 'imu_topic': source.imu_topic, 'publish_freq': source.publish_freq,
                 'frame_id': args.frame_id, 'duration_seconds': args.duration,
                 'sensor_stall_seconds': args.sensor_stall_seconds,
-                'record_topics': args.record_topics or '',
                 'reference_mode': 'frontend', 'mapping_backend': selected_backend,
                 'backend_profile_source_sha256': args.backend_profile_source_sha256,
                 'start_rviz': start_rviz, 'keep_open': args.keep_open,
@@ -208,6 +207,8 @@ def main(argv=None):
             }
             if args.pgo_config:
                 parameters['pgo_config'] = str(Path(args.pgo_config).expanduser().resolve())
+            if args.record_topics.strip():
+                parameters['record_topics'] = args.record_topics.strip()
             if args.backend_profile:
                 parameters['backend_profile'] = str(
                     Path(args.backend_profile).expanduser().resolve())

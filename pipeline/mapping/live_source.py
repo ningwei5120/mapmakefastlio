@@ -50,17 +50,29 @@ def inspect_live_config(path, lidar_topic=DEFAULT_LIDAR_TOPIC, imu_topic=DEFAULT
     if not isinstance(document, dict):
         raise PreflightError(f'Livox config must be a JSON object: {config}')
     mid360 = document.get('MID360')
-    if not isinstance(mid360, dict):
-        raise PreflightError('Livox config has no "MID360" section (single MID360 is required)')
-    host = mid360.get('host_net_info')
-    if not isinstance(host, dict):
-        raise PreflightError('Livox config MID360.host_net_info is missing')
-    host_ips = {host.get(key) for key in
-                ('cmd_data_ip', 'push_msg_ip', 'point_data_ip', 'imu_data_ip')}
-    if len(host_ips) != 1:
-        raise PreflightError('Livox host_net_info must use one host IP for all streams, '
-                             f'got {sorted(map(str, host_ips))}')
-    host_ip = host_ips.pop()
+    if isinstance(mid360, dict):
+        host = mid360.get('host_net_info')
+        if not isinstance(host, dict):
+            raise PreflightError('Livox config MID360.host_net_info is missing')
+        host_ips = {host.get(key) for key in
+                    ('cmd_data_ip', 'push_msg_ip', 'point_data_ip', 'imu_data_ip')}
+        if len(host_ips) != 1:
+            raise PreflightError('Livox host_net_info must use one host IP for all streams, '
+                                 f'got {sorted(map(str, host_ips))}')
+        host_ip = host_ips.pop()
+    else:
+        mid360s = document.get('Mid360s')
+        if not isinstance(mid360s, dict):
+            raise PreflightError('Livox config has neither "MID360" nor "Mid360s" section '
+                                 '(single middle-range lidar is required)')
+        hosts = mid360s.get('host_net_info')
+        if not isinstance(hosts, list) or not hosts:
+            raise PreflightError('Livox config Mid360s.host_net_info must be a non-empty list')
+        host_ips = {entry.get('host_ip') for entry in hosts if isinstance(entry, dict)}
+        if len(host_ips) != 1 or None in host_ips:
+            raise PreflightError('Livox Mid360s host_net_info must use one host IP, '
+                                 f'got {sorted(map(str, host_ips))}')
+        host_ip = host_ips.pop()
     try:
         ipaddress.ip_address(host_ip)
     except ValueError as exc:
