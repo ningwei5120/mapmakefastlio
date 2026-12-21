@@ -34,8 +34,10 @@ def parse_livox_config(path) -> dict:
     host = document[section].get('host_net_info')
     if isinstance(host, dict):
         host_ip = host.get('cmd_data_ip')
+        host_style = 'object'
     elif isinstance(host, list) and host and isinstance(host[0], dict):
         host_ip = host[0].get('host_ip')
+        host_style = 'list'
     else:
         raise ValueError(f'{section}.host_net_info 缺失或格式错误')
     lidars = document.get('lidar_configs')
@@ -47,7 +49,7 @@ def parse_livox_config(path) -> dict:
             ipaddress.ip_address(value)
         except (ValueError, TypeError) as exc:
             raise ValueError(f'Livox 配置里的 {label} 无效：{value!r}') from exc
-    return {'config': str(config), 'section': section,
+    return {'config': str(config), 'section': section, 'host_style': host_style,
             'host_ip': host_ip, 'lidar_ip': lidar_ip}
 
 
@@ -70,6 +72,12 @@ def interface_for_ip(ip: str, ip_addr_output: str) -> str | None:
         if addr == ip:
             return dev
     return None
+
+
+def parse_local_addresses(ip_addr_output: str) -> list[dict]:
+    """从 `ip -o -4 addr show` 输出里列出本机全部 IPv4 地址（含网卡名）。"""
+    pattern = re.compile(r'^\d+:\s+(\S+)\s+inet\s+([\d.]+)/', re.M)
+    return [{'dev': dev, 'ip': addr} for dev, addr in pattern.findall(ip_addr_output or '')]
 
 
 def parse_neighbor_line(output: str, ip: str) -> dict | None:
@@ -115,8 +123,14 @@ def probe_sensor_ip(config_path, run=None) -> dict:
     run = run or _default_run
     result = parse_livox_config(config_path)
     result.update({'host_owned': False, 'interface': None, 'lidar': None,
-                   'neighbors': [], 'problems': [], 'ok': False})
+                   'neighbors': [], 'local_addresses': [], 'problems': [], 'ok': False})
     host_ip, lidar_ip = result['host_ip'], result['lidar_ip']
+    try:
+        addr = run(['ip', '-o', '-4', 'addr', 'show'])
+        addr_out = getattr(addr, 'stdout', '') or ''
+    except Exception:  # noqa: BLE001 - ip 不可用时不阻塞后续判断
+        addr_out = ''
+    result['local_addresses'] = parse_local_addresses(addr_out)
     if not host_ip_owned(host_ip):
         result['problems'].append(
             f'host IP {host_ip} 不属于本机任何网卡（驱动会 bind failed）；'
@@ -124,8 +138,7 @@ def probe_sensor_ip(config_path, run=None) -> dict:
             'configs/livox/MID360s_lab_config.json')
         return result
     result['host_owned'] = True
-    addr = run(['ip', '-o', '-4', 'addr', 'show'])
-    iface = interface_for_ip(host_ip, getattr(addr, 'stdout', '') or '')
+    iface = interface_for_ip(host_ip, addr_out)
     result['interface'] = iface
     if iface is None:
         result['problems'].append(f'未能定位持有 host IP {host_ip} 的网卡（ip addr 输出异常）')
@@ -149,8 +162,63 @@ def probe_sensor_ip(config_path, run=None) -> dict:
     return result
 
 
+def _host_ip_fields(section: str, style: str) -> str:
+    """给出配置里需要修改的 host IP 字段名（JSON 路径风格）。"""
+    if style == 'object':
+        return (f'{section}.host_net_info.cmd_data_ip（以及 push_msg_ip、'
+                'point_data_ip、imu_data_ip 同样改为该地址）')
+    return f'{section}.host_net_info[0].host_ip'
+
+
+def build_edit_guide(result: dict) -> list[str]:
+    """根据探测结果生成「如何修改配置文件」的逐步指引（空列表=无需修改）。"""
+    if result.get('ok'):
+        return []
+    config = result['config']
+    guide = ['如何修改配置文件：']
+    if not result.get('host_owned'):
+        candidates = [entry for entry in result.get('local_addresses', [])
+                      if not entry['ip'].startswith('127.')]
+        lidar_prefix = '.'.join(result['lidar_ip'].split('.')[:3])
+
+        def same_subnet(entry):
+            return entry['ip'].startswith(lidar_prefix + '.')
+
+        preferred = [entry for entry in candidates if same_subnet(entry)] or candidates
+        fields = _host_ip_fields(result['section'], result.get('host_style', 'list'))
+        guide.append(f'1) 打开文件：{config}')
+        if preferred:
+            pick = preferred[0]
+            guide.append(f"2) 把 {fields} 从 {result['host_ip']} 改为 {pick['ip']}"
+                         f"（网卡 {pick['dev']} 的地址）")
+            others = [entry for entry in candidates
+                      if entry['ip'] != pick['ip']]
+            if others:
+                guide.append('   其他本机候选：' + '、'.join(
+                    f"{entry['ip']}（{entry['dev']}）" for entry in others))
+        else:
+            guide.append(f'2) 把 {fields} 改为连接雷达的网卡 IP'
+                         '（用 ip -br addr 查看，如 enx… 的 192.168.x.y）')
+        guide.append('3) 保存后重新点「检测传感器 IP」')
+        return guide
+    hints = [entry for entry in result.get('neighbors', [])
+             if entry['ip'] != result['lidar_ip']]
+    guide.append(f'1) 打开文件：{config}')
+    if hints:
+        pick = hints[0]
+        guide.append(f"2) 把 lidar_configs[0].ip 从 {result['lidar_ip']} 改为 "
+                     f"{pick['ip']}（邻居表中发现的设备，MAC {pick['mac']}）")
+        if len(hints) > 1:
+            guide.append('   其他候选：' + '、'.join(entry['ip'] for entry in hints[1:]))
+    else:
+        guide.append('2) 邻居表里没有发现任何设备：先检查传感器供电与网线，'
+                     '再确认 lidar_configs[0].ip 与设备标签一致')
+    guide.append('3) 保存后重新点「检测传感器 IP」')
+    return guide
+
+
 def format_probe_report(result: dict) -> str:
-    """把探测结果整理成控制台/弹窗可读的多行文本。"""
+    """把探测结果整理成控制台/弹窗可读的多行文本（含修改配置文件指引）。"""
     lines = [f"配置：{result['config']}（段 {result['section']}）",
              f"host IP：{result['host_ip']} "
              + (f"✓ 属于本机网卡 {result['interface']}" if result['host_owned']
@@ -166,4 +234,8 @@ def format_probe_report(result: dict) -> str:
     if others and not result['lidar']:
         lines.append('该网卡上发现的其他设备（可作为实际雷达 IP 的线索）：')
         lines.extend(f"  {n['ip']}  {n['mac']}  {n['state']}" for n in others)
+    guide = build_edit_guide(result)
+    if guide:
+        lines.append('')
+        lines.extend(guide)
     return '\n'.join(lines)

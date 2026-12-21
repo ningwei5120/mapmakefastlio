@@ -118,10 +118,61 @@ def test_probe_sensor_ip_host_not_local(tmp_path):
     config.write_text(json.dumps({
         'Mid360s': {'host_net_info': [{'host_ip': '192.0.2.1'}]},
         'lidar_configs': [{'ip': '192.168.1.179'}]}), encoding='utf-8')
-    result = probe_sensor_ip(config, run=lambda cmd: pytest.fail('不应执行任何命令'))
+    calls = []
+
+    def run(cmd):
+        calls.append(cmd)
+        assert cmd[:4] == ['ip', '-o', '-4', 'addr'], f'不应执行 {cmd}'
+        return SimpleNamespace(stdout=(
+            '1: lo    inet 127.0.0.1/8 scope host lo\n'
+            '2: wlp0s20f3    inet 192.168.1.26/24 brd 192.168.1.255 scope global wlp0s20f3\n'
+            '3: enx6c1ff7654cc5    inet 10.0.0.7/24 brd 10.0.0.255 scope global enx6c1ff7654cc5\n'
+        ), returncode=0)
+
+    result = probe_sensor_ip(config, run=run)
     assert not result['ok'] and not result['host_owned']
     assert '不属于本机任何网卡' in result['problems'][0]
-    assert '✗ 不属于本机任何网卡' in format_probe_report(result)
+    report = format_probe_report(result)
+    assert '✗ 不属于本机任何网卡' in report
+    # 修改指引：优先选与雷达同网段的本机地址
+    assert '如何修改配置文件' in report
+    assert 'Mid360s.host_net_info[0].host_ip' in report
+    assert '从 192.0.2.1 改为 192.168.1.26（网卡 wlp0s20f3 的地址）' in report
+    assert '10.0.0.7（enx6c1ff7654cc5）' in report  # 其他候选也列出
+
+
+def test_edit_guide_prefers_radar_subnet_and_handles_no_candidates(tmp_path):
+    from pipeline.mapping.livox_probe import build_edit_guide
+    base = {'ok': False, 'host_owned': False, 'config': '/cfg.json',
+            'section': 'MID360', 'host_style': 'object', 'host_ip': '192.168.1.5',
+            'lidar_ip': '192.168.1.12', 'neighbors': []}
+    # 无本机候选：给出 ip -br addr 指引
+    guide = build_edit_guide({**base, 'local_addresses': []})
+    assert any('MID360.host_net_info.cmd_data_ip' in line for line in guide)
+    assert any('ip -br addr' in line for line in guide)
+    # 雷达未发现但邻居表有其他设备：给出 lidar_configs[0].ip 的改法
+    guide = build_edit_guide({
+        'ok': False, 'host_owned': True, 'config': '/cfg.json', 'section': 'Mid360s',
+        'host_ip': '192.168.1.50', 'lidar_ip': '192.168.1.12',
+        'neighbors': [{'ip': '192.168.1.179', 'mac': 'ec:72:f7:da:ab:0b', 'state': 'REACHABLE'}]})
+    joined = '\n'.join(guide)
+    assert 'lidar_configs[0].ip 从 192.168.1.12 改为 192.168.1.179' in joined
+    assert 'MAC ec:72:f7:da:ab:0b' in joined
+
+
+def test_edit_guide_empty_when_ok():
+    from pipeline.mapping.livox_probe import build_edit_guide
+    assert build_edit_guide({'ok': True}) == []
+
+
+def test_parse_local_addresses():
+    from pipeline.mapping.livox_probe import parse_local_addresses
+    out = ('1: lo    inet 127.0.0.1/8 scope host lo\n'
+           '2: enx6c1ff7654cc5    inet 192.168.1.50/24 brd 192.168.1.255 scope global enx6c1ff7654cc5\n')
+    assert parse_local_addresses(out) == [
+        {'dev': 'lo', 'ip': '127.0.0.1'},
+        {'dev': 'enx6c1ff7654cc5', 'ip': '192.168.1.50'}]
+    assert parse_local_addresses('') == []
 
 
 def test_probe_sensor_ip_lidar_missing_lists_neighbor_hints(tmp_path):
@@ -138,3 +189,6 @@ def test_probe_sensor_ip_lidar_missing_lists_neighbor_hints(tmp_path):
     assert '未发现雷达' in result['problems'][0]
     report = format_probe_report(result)
     assert '其他设备' in report and '192.168.1.179' in report
+    # 修改指引：指向把 lidar_configs[0].ip 改为邻居表里发现的设备
+    assert '如何修改配置文件' in report
+    assert 'lidar_configs[0].ip 从 192.168.1.12 改为 192.168.1.179' in report
