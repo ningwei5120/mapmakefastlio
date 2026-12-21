@@ -733,22 +733,47 @@ class Console(QMainWindow):
         return args
 
     def _output_dir_problem(self) -> str | None:
-        """输出目录已存在且非空时提前拦截（CLI preflight 拒绝覆盖已有内容）。"""
+        """输出目录已存在且非空时提前拦截（CLI preflight 拒绝覆盖已有内容）。
+
+        与 preflight.check_output 的全部拒绝规则对齐：非空/非目录、路径含
+        引号/反斜杠/换行、输出落在只读输入目录内、父路径不是目录。
+        """
         text = self.output_edit.text().strip()
         if not text:
             return None  # 留空由 CLI 自动生成时间戳目录
-        path = Path(text).expanduser()
-        if not path.exists():
-            return None
-        if not path.is_dir():
-            return f'输出位置已存在且不是目录：{text}；请选择新的目录或留空自动生成。'
-        try:
-            next(path.iterdir())
-        except StopIteration:
-            return None
-        return (f'输出目录已存在且非空：{text}\n'
-                'preflight 会拒绝覆盖已有内容。请留空（自动生成时间戳目录），'
-                '或选择一个新目录。')
+        if any(character in text for character in ('"', '\\', '\n', '\r')):
+            return ('输出路径不能包含引号、反斜杠或换行符'
+                    '（后端 PGO 状态协议限制）。')
+        path = Path(text).expanduser().resolve()
+        source = self._input_path()
+        if source is not None and (path == source or path.is_relative_to(source)):
+            return f'输出不能落在只读输入目录内（{source}）；请选择其外的目录或留空自动生成。'
+        if path.exists():
+            if not path.is_dir():
+                return f'输出位置已存在且不是目录：{text}；请选择新的目录或留空自动生成。'
+            try:
+                next(path.iterdir())
+            except StopIteration:
+                return None
+            return (f'输出目录已存在且非空：{text}\n'
+                    'preflight 会拒绝覆盖已有内容。请留空（自动生成时间戳目录），'
+                    '或选择一个新目录。')
+        ancestor = path.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if ancestor.exists() and not ancestor.is_dir():
+            return f'输出父路径不是目录：{ancestor}；请检查上级路径。'
+        return None
+
+    def _input_path(self) -> Path | None:
+        """当前模式的只读输入目录（bag），用于「输出不得落在输入内」拦截。"""
+        if self.current_mode() == 'bag':
+            bag = self.bag_edit.text().strip()
+            if bag:
+                candidate = Path(bag).expanduser()
+                if candidate.exists():
+                    return candidate.resolve()
+        return None
 
     def _build_optimize_arguments(self) -> list[str] | None:
         script = self.root / 'scripts' / 'optimize_map_package.sh'

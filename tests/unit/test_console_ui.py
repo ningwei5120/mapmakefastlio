@@ -370,6 +370,32 @@ def test_output_dir_problem_detects_nonempty_and_allows_new(window, tmp_path):
     assert '不是目录' in window._output_dir_problem()
 
 
+def test_output_dir_problem_matches_cli_preflight_rules(window, tmp_path):
+    """与 preflight.check_output 全部拒绝规则对齐：引号/反斜杠、落在输入内、父路径非目录。"""
+    # 含引号/反斜杠 → 拒绝
+    window.output_edit.setText(str(tmp_path / 'a"b'))
+    assert '引号' in window._output_dir_problem()
+    window.output_edit.setText(str(tmp_path / 'a\\b'))
+    assert '反斜杠' in window._output_dir_problem()
+    # 输出落在只读输入 bag 内（bag 模式）→ 拒绝
+    bag = tmp_path / 'bag'
+    bag.mkdir()
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('bag'))
+    window.bag_edit.setText(str(bag))
+    window.output_edit.setText(str(bag / 'out'))
+    assert '只读输入' in window._output_dir_problem()
+    window.output_edit.setText(str(bag))  # 与 bag 相同 → 拒绝
+    assert '只读输入' in window._output_dir_problem()
+    window.output_edit.setText(str(tmp_path / 'outside'))  # bag 之外 → 可以
+    assert window._output_dir_problem() is None
+    # 父路径是文件（不是目录）→ 拒绝
+    blocker = tmp_path / 'blocker'
+    blocker.write_text('x', encoding='utf-8')
+    window.mode_combo.setCurrentIndex(0)  # 回 live，_input_path 为 None
+    window.output_edit.setText(str(blocker / 'child'))
+    assert '父路径不是目录' in window._output_dir_problem()
+
+
 def test_start_blocked_when_output_not_empty(window, monkeypatch, tmp_path):
     from PyQt5.QtWidgets import QMessageBox
     from tests.unit.test_live_source import _config

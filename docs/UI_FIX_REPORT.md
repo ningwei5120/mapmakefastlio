@@ -214,14 +214,19 @@
 
 ### P0 —— 会导致功能必然失败或完全不可用
 
-- [ ] **负值参数**：所有 CLI 参数中「值可能以 `-` 开头」的（坐标、范围、角度、相对路径），UI 拼接是否用 `=` 形式？命令行入口是否有归一化？
+> 标注 ✅ 的是本轮（`<!-- followup -->` 追加修改）已在本仓库补齐并测试覆盖的项。
+
+- [x] **负值参数** ✅：所有 CLI 参数中「值可能以 `-` 开头」的（坐标、范围、角度、相对路径），UI 拼接是否用 `=` 形式？命令行入口是否有归一化？
   - 搜索点：`args.extend([`--xxx`` 后跟数值/坐标的处理；`argparse` 的 `add_argument`
-- [ ] **Fixed Frame 与 TF 帧名**：RViz/可视化配置的 Fixed Frame 是否为实际 TF 根帧？所有被发布点云的 `frame_id` 是否都能在 TF 树中找到？
+  - 本轮改进：`normalize_negative_values()` 已从「硬编码 `--lidar-mask`」升级为**通用**——任何 `--option -负值/负值范围` 都归一为 `--option=value`（`_is_negative_value` 用正则 `-[0-9][0-9.,:\-eE+]*` 识别，不误伤 `-h`/`-n` 短选项）。
+- [x] **Fixed Frame 与 TF 帧名** ✅：RViz/可视化配置的 Fixed Frame 是否为实际 TF 根帧？所有被发布点云的 `frame_id` 是否都能在 TF 树中找到？
   - 搜索点：`.rviz` 的 `Fixed Frame`；`frames:` 配置项；TF 广播代码
-- [ ] **静态外参变换**：body→lidar 的外参是否只作为参数用而没发布 TF？点云的 `frame_id` 是否依赖这一变换？
-- [ ] **sim time**：所有跟随 bag/回放时间轴启动的查看工具（RViz、rqt、plotjuggler）是否设置 `use_sim_time`？
-- [ ] **网络配置可达性**：网络类配置（host IP、对端 IP、端口）是否在启动前校验「本机是否拥有该地址」，避免开箱即 `bind failed`？默认配置是否与现场配置分离？
-- [ ] **非空输出目录**：后端会拒绝的前置条件（输出目录已存在且非空等），UI 是否提前拦截并给出可操作提示？
+- [x] **静态外参变换** ✅：body→lidar 的外参是否只作为参数用而没发布 TF？点云的 `frame_id` 是否依赖这一变换？
+- [x] **sim time** ✅：所有跟随 bag/回放时间轴启动的查看工具（RViz、rqt、plotjuggler）是否设置 `use_sim_time`？
+- [x] **网络配置可达性** ✅：网络类配置（host IP、对端 IP、端口）是否在启动前校验「本机是否拥有该地址」，避免开箱即 `bind failed`？默认配置是否与现场配置分离？
+  - 本轮补齐：此前**只有「打开传感器」按钮**校验了 host IP 归属；建图/录制启动路径（`--live` / `--record-only`）没有。现新增 `live_source.host_ip_owned()` + `require_host_ip_owned()`，并在 CLI 非 dry-run 启动前调用（dry-run 不依赖本机网卡，保持纯静态检查）。
+- [x] **非空输出目录** ✅：后端会拒绝的前置条件（输出目录已存在且非空等），UI 是否提前拦截并给出可操作提示？
+  - 本轮补齐：`_output_dir_problem()` 与 `preflight.check_output()` 的全部拒绝规则对齐——新增「路径含引号/反斜杠/换行」「输出落在只读输入 bag 内」「父路径不是目录」三类预检（此前只有「非空/非目录」）。
 
 ### P1 —— 状态/交互缺陷，用户可感知
 
@@ -253,7 +258,7 @@
 
 ## 5. 验证方法与结果
 
-- **自动化测试**：`QT_QPA_PLATFORM=offscreen python3 -m pytest tests/unit tests/contract -p no:anyio -p no:cacheprovider` → **101 passed**。
+- **自动化测试**：`QT_QPA_PLATFORM=offscreen python3 -m pytest tests/unit tests/contract -p no:anyio -p no:cacheprovider` → **107 passed**（P0 继续修改前为 101，新增 6 项 P0 护栏测试）。
 - **端到端 dry-run**：
   - `run_mapping.sh ... --lidar-mask -51,40,-20,20,0,3 --dry-run` → `lidar_mask:=-51,40,-20,20,0,3`（旧报错场景已修复）
   - `run_mapping.sh --live <out> --record-only --livox-config ... --dry-run` → `record_only: True`、`mapping_record_only.launch.py`

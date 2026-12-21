@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from pipeline.mapping.live_source import inspect_live_config
+from pipeline.mapping.live_source import (host_ip_owned, inspect_live_config,
+                                          require_host_ip_owned)
 from pipeline.mapping.preflight import PreflightError
 
 
@@ -118,3 +119,24 @@ def test_repo_default_livox_configs_are_preflighted():
     assert 'Avia2' in avia
     with pytest.raises(PreflightError, match='Avia2'):
         inspect_live_config(root / 'AVIA_config.json')
+
+
+def test_host_ip_owned_loopback_is_true_and_testnet_is_false():
+    assert host_ip_owned('127.0.0.1')
+    assert not host_ip_owned('192.0.2.1')  # TEST-NET，必不属于本机
+
+
+def test_require_host_ip_owned_rejects_unowned_with_actionable_error():
+    with pytest.raises(PreflightError, match='does not belong to any local'):
+        require_host_ip_owned('192.0.2.1')
+    # 错误信息里要带可操作指引
+    try:
+        require_host_ip_owned('192.0.2.1')
+    except PreflightError as exc:
+        message = str(exc)
+    assert 'ip addr add' in message
+    assert '检测传感器 IP' in message
+
+
+def test_require_host_ip_owned_accepts_loopback():
+    assert require_host_ip_owned('127.0.0.1') == '127.0.0.1'

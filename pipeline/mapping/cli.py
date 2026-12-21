@@ -8,6 +8,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 
@@ -16,7 +17,7 @@ from pipeline.mapping.preflight import (
 )
 from pipeline.mapping.live_source import (
     DEFAULT_FRAME_ID, DEFAULT_IMU_TOPIC, DEFAULT_LIDAR_TOPIC,
-    host_interface_hint, inspect_live_config,
+    host_interface_hint, inspect_live_config, require_host_ip_owned,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -104,25 +105,36 @@ def parser():
 
 
 def normalize_negative_values(argv):
-    """把 `--lidar-mask -51,40,...` 归一为 `--lidar-mask=-51,40,...`。
+    """把 `--lidar-mask -51,40,...` 之类归一为 `--lidar-mask=-51,40,...`。
 
     argparse 会把以 `-` 开头、又不是纯数字的值当作选项，报
     "argument --lidar-mask: expected one argument"；而屏蔽值的方位角
     下界默认就是负数，必须走 `=` 形式才安全。
+
+    通用做法：任何 `--option VALUE` 形式里，若 VALUE 形如「负号开头且包含
+    逗号/冒号（如 `-51,40,-20,20,0,3`）或形如负数」，都归一为 `--option=VALUE`。
+    纯负数（如 `--rate -1`）本就该被 argparse 当作选项值，不需要改写。
     """
     result = []
     index = 0
     while index < len(argv):
         token = argv[index]
-        if token == '--lidar-mask' and index + 1 < len(argv):
+        if token.startswith('--') and '=' not in token and index + 1 < len(argv):
             value = argv[index + 1]
-            if value.startswith('-') and not value.startswith('--'):
-                result.append(f'--lidar-mask={value}')
+            if _is_negative_value(value):
+                result.append(f'{token}={value}')
                 index += 2
                 continue
         result.append(token)
         index += 1
     return result
+
+
+def _is_negative_value(value):
+    """`-51,40,-20,20,0,3`、`-1`、`-0.5` 这类负数值为 True；`-f`、`-n` 这类短选项为 False。"""
+    if not value.startswith('-') or value.startswith('--'):
+        return False
+    return bool(re.fullmatch(r'-[0-9][0-9.,:\-eE+]*', value))
 
 
 def _backend_setup(profile):
@@ -201,6 +213,7 @@ def _run_record_only(args, repository, source, setup, ros_setup, environment):
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return 0
     _require_environment(ros_setup, None, setup)
+    require_host_ip_owned(source.host_ip)
     print(f'Live MID360 dataset recording mode: host {source.host_ip} <- lidar '
           f'{source.lidar_ip} ({source.path})')
     print(f'Topics: {source.lidar_topic}, {source.imu_topic}')
@@ -325,6 +338,7 @@ def main(argv=None):
                 print(json.dumps(plan, ensure_ascii=False, indent=2))
                 return 0
             _require_environment(ros_setup, backend_setup, setup)
+            require_host_ip_owned(source.host_ip)
             print(f'Live MID360: host {source.host_ip} <- lidar {source.lidar_ip} '
                   f'({source.path})')
             print(f'Topics: {source.lidar_topic}, {source.imu_topic}')

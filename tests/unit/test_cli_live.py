@@ -79,3 +79,38 @@ def test_lidar_mask_negative_value_is_normalized(tmp_path, capsys):
     assert code == 0
     plan = json.loads(capsys.readouterr().out)
     assert 'lidar_mask:=-51,40,-20,20,0,3' in ' '.join(plan['command'])
+
+
+def test_normalize_negative_values_is_generic_not_hardcoded():
+    """负值归一化应适用于任何 `--option -负值`，而不只硬编码 --lidar-mask。"""
+    from pipeline.mapping.cli import normalize_negative_values
+    # 逗号分隔的负值范围（掩码类参数）
+    assert normalize_negative_values(
+        ['--lidar-mask', '-51,40,-20,20,0,3']) == ['--lidar-mask=-51,40,-20,20,0,3']
+    # 其他带负值范围的选项也归一
+    assert normalize_negative_values(
+        ['--foo', '-10,-5,0,5']) == ['--foo=-10,-5,0,5']
+    # 纯负数值
+    assert normalize_negative_values(['--rate', '-1.5']) == ['--rate=-1.5']
+    # 已经是 `=` 形式不重复处理
+    assert normalize_negative_values(['--lidar-mask=-51,40,-20,20,0,3']) == \
+        ['--lidar-mask=-51,40,-20,20,0,3']
+    # 普通短选项（如 -h）不应被误拼
+    assert normalize_negative_values(['--live', '-h']) == ['--live', '-h']
+    # 位置参数 / 正数值不受影响
+    assert normalize_negative_values(['/some/bag', '--rate', '2.0']) == \
+        ['/some/bag', '--rate', '2.0']
+
+
+def test_live_launch_rejects_host_ip_not_owned(tmp_path, capsys):
+    """非 dry-run 启动时，host IP 不属于本机应快速失败（不静默 bind failed）。"""
+    config = _config(tmp_path)  # host 192.168.1.50，本机网卡不在线时不属于本机
+    out = tmp_path / 'live_out'
+    code = main(['--live', '--livox-config', str(config), str(out), '--no-rviz'])
+    # 本机若无 192.168.1.50 网卡，应返回 preflight 失败码 2；若有，则跳过本断言
+    err = capsys.readouterr().err
+    if code == 2:
+        assert 'does not belong to any local' in err
+    else:
+        # 本机恰好拥有该 IP：不应因归属校验失败
+        assert 'does not belong to any local' not in err

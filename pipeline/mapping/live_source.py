@@ -112,3 +112,31 @@ def host_interface_hint(host_ip):
     """dry-run 与报错中使用的 shell-free 提示。"""
     return (f'The host must own {host_ip} on the interface connected to the MID360 '
             f'(e.g. sudo ip addr add {host_ip}/24 dev <iface>).')
+
+
+def host_ip_owned(host_ip):
+    """该 host IP 是否属于本机任一网卡（UDP 绑定探测，无需发包/无需 root）。
+
+    与 pipeline.mapping.livox_probe.host_ip_owned 同实现；此处独立保留一份，
+    使 live 预检不依赖探测模块（该模块还 import subprocess 等较重依赖）。
+    """
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind((host_ip, 0))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def require_host_ip_owned(host_ip):
+    """启动 live/record 前校验 host IP 归属；不属本机时给出可操作错误。"""
+    if not host_ip_owned(host_ip):
+        raise PreflightError(
+            f'host IP {host_ip} does not belong to any local network interface; '
+            f'the Livox driver would bind failed. {host_interface_hint(host_ip)} '
+            f'Use the config matching the field network, or run the console\'s '
+            f'"检测传感器 IP" for the exact field to change.')
+    return host_ip
