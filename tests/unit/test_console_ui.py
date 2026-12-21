@@ -32,7 +32,7 @@ def window(qapp):
 REQUIRED_BUTTONS = (
     '预览计划（dry-run）', '开始建图', '停止', '结束录制（在线）', '打开输出目录',
     '运行优化', '停止优化', '查看指标', '校验证据包', '打开证据包',
-    '刷新话题', '打开 RViz', '关闭所有 ROS 节点',
+    '刷新话题', '打开传感器', '打开 RViz', '关闭所有 ROS 节点',
     '选择位置', '选择配置', '选择数据集', '选择包',
 )
 
@@ -146,3 +146,64 @@ def test_optimize_requires_package(window, monkeypatch):
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: None)
     window.package_edit.setText('/nonexistent/pkg')
     assert window._build_optimize_arguments() is None
+
+
+def test_sensor_toggle_warns_without_config(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    captured = {}
+    monkeypatch.setattr(QMessageBox, 'warning',
+                        lambda parent, title, text, *a, **k: captured.__setitem__('text', text))
+    window.mode_combo.setCurrentIndex(0)
+    window.livox_edit.setText('')
+    window._toggle_sensor()
+    assert 'Livox 配置' in captured['text'] and 'configs/livox' in captured['text']
+    assert window.sensor_process is None
+    assert window.sensor_button.text() == '打开传感器'
+
+
+def test_sensor_toggle_blocked_during_mapping(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    captured = {}
+    monkeypatch.setattr(QMessageBox, 'warning',
+                        lambda parent, title, text, *a, **k: captured.__setitem__('text', text))
+    window.process = object()  # 模拟建图会话运行中
+    try:
+        window._toggle_sensor()
+    finally:
+        window.process = None
+    assert '建图会话进行中' in captured['text']
+    assert window.sensor_process is None
+
+
+def test_sensor_command_uses_driver_params(window, tmp_path):
+    from tests.unit.test_live_source import _config
+    config = _config(tmp_path)
+    window.livox_edit.setText(str(config))
+    window.freq_combo.setCurrentText('10')
+    window.frame_edit.setText('livox_frame')
+    command = window._sensor_command()
+    assert command is not None
+    assert 'livox_ros_driver2_node' in command
+    assert '-p xfer_format:=1' in command
+    assert '-p multi_topic:=0' in command
+    assert '-p publish_freq:=10' in command
+    assert f'user_config_path:={config}' in command
+    # domain 由 QProcess 环境变量注入（ROS_DOMAIN_ID=89），不在命令串里
+    assert 'ROS_DOMAIN_ID' not in command
+
+
+def test_sensor_command_warns_without_config(window, monkeypatch):
+    from PyQt5.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **k: None)
+    window.livox_edit.setText('/nonexistent/livox.json')
+    assert window._sensor_command() is None
+
+
+def test_sensor_button_disabled_while_mapping(window):
+    window.process = object()  # 模拟建图会话运行中
+    window._sync_sensor_button()
+    assert not window.sensor_button.isEnabled()
+    window.process = None
+    window._sync_sensor_button()
+    assert window.sensor_button.isEnabled()
+    assert window.sensor_button.text() == '打开传感器'

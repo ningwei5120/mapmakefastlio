@@ -146,6 +146,7 @@ class Console(QMainWindow):
         self.process: QProcess | None = None
         self.optimize_process: QProcess | None = None
         self.rviz_process: QProcess | None = None
+        self.sensor_process: QProcess | None = None
         self._topic_proc: QProcess | None = None
         self.root = repository_root()
         self._build_ui()
@@ -471,12 +472,16 @@ class Console(QMainWindow):
     def _actions_group(self) -> QWidget:
         group = QGroupBox('快捷操作')
         layout = QHBoxLayout(group)
+        self.sensor_button = QPushButton('打开传感器')
+        self.sensor_button.setObjectName('accent')
+        self.sensor_button.clicked.connect(self._toggle_sensor)
         self.rviz_button = QPushButton('打开 RViz')
         self.rviz_button.setObjectName('accent')
         self.rviz_button.clicked.connect(self._toggle_rviz)
         self.kill_button = QPushButton('关闭所有 ROS 节点')
         self.kill_button.setObjectName('danger')
         self.kill_button.clicked.connect(self._kill_ros_nodes)
+        layout.addWidget(self.sensor_button)
         layout.addWidget(self.rviz_button)
         layout.addWidget(self.kill_button)
         return group
@@ -629,7 +634,7 @@ class Console(QMainWindow):
         env.insert('ROS_LOCALHOST_ONLY', '1')
         proc.setProcessEnvironment(env)
         overlay = self.root / 'external' / 'fastlivo2' / 'setup.bash'
-        source_overlay = (f'source "{overlay}" && ' if overlay.is_file() else '')
+        source_overlay = (f'source "{overlay}" && set +u && ' if overlay.is_file() else '')
         command = (f'source /opt/ros/humble/setup.bash && {source_overlay}'
                    f'source "{setup_script(self.root)}" && ros2 topic list -t')
         proc.start('bash', ['-lc', command])
@@ -744,12 +749,37 @@ class Console(QMainWindow):
         box.setDetailedText(result.stdout)
         box.exec_()
 
+    def _stop_sensor_for_mapping(self) -> bool:
+        """建图前把独立传感器进程关掉（同一 domain 里节点名会冲突）。"""
+        if not self._sensor_running():
+            return True
+        proc = self.sensor_process
+        self.log.append('检测到独立传感器进程：先关闭它，再启动建图…')
+        try:
+            os.kill(proc.processId(), signal.SIGINT)
+        except (OSError, ValueError, ProcessLookupError):
+            proc.terminate()
+        if proc.waitForFinished(5000):
+            return True
+        proc.terminate()
+        if proc.waitForFinished(2000):
+            return True
+        proc.kill()
+        if proc.waitForFinished(2000):
+            return True
+        QMessageBox.critical(self, '错误', '独立传感器进程未能退出，请稍后重试。')
+        return False
+
     def _start(self):
         if self.process is not None:
             return
         args = self._build_mapping_arguments()
         if args is None:
             return
+        if not self._stop_sensor_for_mapping():
+            return
+        self.sensor_process = None
+        self._sync_sensor_button()
         self.log.append(f'$ {shlex.join(args)}')
         self.state_label.setText('启动中')
         self.process = QProcess(self)
@@ -760,6 +790,7 @@ class Console(QMainWindow):
         self.start_button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.finish_button.setEnabled(self.current_mode() == 'live')
+        self._sync_sensor_button()
 
     def _stop(self):
         if self.process is not None:
@@ -783,6 +814,104 @@ class Console(QMainWindow):
             f'\n[结束录制服务] exit={code}\n'
             + bytes(proc.readAllStandardOutput()).decode(errors='replace')))
         self.log.append('请求结束在线录制（/mapping/session/finish）…')
+
+    def _sensor_running(self) -> bool:
+        return (self.sensor_process is not None
+                and self.sensor_process.state() != QProcess.NotRunning)
+
+    def _sync_sensor_button(self):
+        running = self._sensor_running()
+        self.sensor_button.setText('关闭传感器' if running else '打开传感器')
+        self.sensor_button.setEnabled(self.process is None)
+        self._update_status_bar()
+
+    def _sensor_command(self) -> str | None:
+        config = self.livox_edit.text().strip()
+        if not config or not Path(config).is_file():
+            QMessageBox.warning(self, '提示',
+                                '打开传感器前需要先选择 Livox 配置 JSON'
+                                '（项目内默认样例见 configs/livox/）。')
+            return None
+        freq = float(self.freq_combo.currentData())
+        frame = self.frame_edit.text().strip() or 'livox_frame'
+        overlay = self.root / 'external' / 'fastlivo2' / 'setup.bash'
+        source_overlay = f'source "{overlay}" && set +u && ' if overlay.is_file() else ''
+        # 直接 exec 驱动可执行文件：QProcess 的 pid 就是节点进程，
+        # SIGINT 直达（`ros2 run` 包装器会把节点留成子进程无法级联关闭）。
+        node_bin = (self.root / 'install' / 'livox_ros_driver2' / 'lib' /
+                    'livox_ros_driver2' / 'livox_ros_driver2_node')
+        entry = (f'exec "{node_bin}"' if node_bin.is_file()
+                 else 'exec ros2 run livox_ros_driver2 livox_ros_driver2_node')
+        return (f'source /opt/ros/humble/setup.bash && {source_overlay}'
+                f'source "{setup_script(self.root)}" && {entry} --ros-args '
+                f'-r __node:=livox_lidar_publisher '
+                f'-p xfer_format:=1 -p multi_topic:=0 -p data_src:=0 '
+                f'-p publish_freq:={freq!r} -p output_data_type:=0 '
+                f'-p frame_id:={shlex.quote(frame)} '
+                f'-p user_config_path:={shlex.quote(config)} '
+                f'-p cmdline_input_bd_code:=livox0000000001')
+
+    def _sensor_force_stop(self, proc: QProcess, stage: str):
+        """驱动收到 SIGINT 也可能不退出（如 SDK 初始化失败）：分级兜底。"""
+        if proc is not self.sensor_process or proc.state() == QProcess.NotRunning:
+            return
+        if stage == 'terminate':
+            proc.terminate()
+            self.log.append('传感器未在 3 秒内退出：发送 SIGTERM。')
+            QTimer.singleShot(2000,
+                              lambda p=proc: self._sensor_force_stop(p, 'kill'))
+        else:
+            proc.kill()
+            self.log.append('传感器仍未退出：强制结束（SIGKILL）。')
+
+    def _toggle_sensor(self):
+        if self._sensor_running():
+            proc = self.sensor_process
+            try:
+                os.kill(proc.processId(), signal.SIGINT)
+            except (OSError, ValueError, ProcessLookupError):
+                proc.terminate()
+            self.log.append('正在关闭传感器（Livox 驱动）…')
+            QTimer.singleShot(3000,
+                              lambda p=proc: self._sensor_force_stop(p, 'terminate'))
+            return
+        if self.process is not None:
+            QMessageBox.warning(self, '提示',
+                                '建图会话进行中：先停止建图，再单独打开传感器。')
+            return
+        command = self._sensor_command()
+        if command is None:
+            return
+        proc = QProcess(self)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert('ROS_DOMAIN_ID', '89')          # 与建图会话同一隔离域
+        env.insert('ROS_LOCALHOST_ONLY', '1')
+        proc.setProcessEnvironment(env)
+        proc.readyReadStandardOutput.connect(lambda: self._read_sensor_output(proc))
+        proc.finished.connect(
+            lambda code, status, p=proc: self._sensor_finished(p, code, status))
+        self.sensor_process = proc
+        self.log.append(f'$ {command}')
+        self.log.append('打开传感器：数据将发布到 domain 89 的 /livox/lidar 与 '
+                        '/livox/imu（仅供检查，不启动建图）。')
+        proc.start('bash', ['-lc', command])
+        self._sync_sensor_button()
+
+    def _read_sensor_output(self, proc: QProcess):
+        data = bytes(proc.readAllStandardOutput()).decode(errors='replace')
+        self.log.moveCursor(self.log.textCursor().End)
+        self.log.insertPlainText(data)
+        self.log.moveCursor(self.log.textCursor().End)
+
+    def _sensor_finished(self, proc: QProcess, code, _status):
+        if proc is self.sensor_process:
+            self.sensor_process = None
+        try:
+            self.log.append(f'\n[传感器进程结束，退出码 {code}]')
+            self._sync_sensor_button()
+        except RuntimeError:  # 窗口已销毁（退出清理阶段）
+            pass
 
     def _toggle_rviz(self):
         if self.rviz_process is not None and self.rviz_process.state() != QProcess.NotRunning:
@@ -816,10 +945,14 @@ class Console(QMainWindow):
             self.process.terminate()
         if self.rviz_process is not None:
             self.rviz_process.terminate()
+        if self.sensor_process is not None:
+            self.sensor_process.terminate()
+            self.sensor_process = None
         for pattern in ROS_NODE_PATTERNS:
             QProcess.execute('pkill', ['-f', pattern])
         self.log.append('已清理本机映射相关 ROS 节点')
         self.state_label.setText('空闲')
+        self._sync_sensor_button()
 
     def _read_output(self):
         data = bytes(self.process.readAllStandardOutput()).decode(errors='replace')
@@ -834,6 +967,7 @@ class Console(QMainWindow):
         self.stop_button.setEnabled(False)
         self.finish_button.setEnabled(False)
         self.state_label.setText('空闲')
+        self._sync_sensor_button()
 
     # ---------- optimize process ----------
     def _start_optimize(self):
@@ -884,12 +1018,13 @@ class Console(QMainWindow):
         rviz = ('RViz 开' if self.rviz_process is not None
                 and self.rviz_process.state() != QProcess.NotRunning else 'RViz 关')
         mask = ('屏蔽开' if self.mask_check.isChecked() else '屏蔽关')
+        sensor = '传感器开' if self._sensor_running() else '传感器关'
         if self.current_mode() == 'optimize':
             package = self.package_edit.text().strip() or '未选择包'
             self.statusBar().showMessage(f'{mode} | 包: {package}')
         else:
             self.statusBar().showMessage(
-                f'{mode} | {pgo} | {rviz} | {mask} | 输出: {output}')
+                f'{mode} | {pgo} | {rviz} | {mask} | {sensor} | 输出: {output}')
 
     def _detected_output(self) -> str:
         """输出目录留空时，CLI 会在日志打印 `Output: <dir>`；据此轮询会话状态。"""
