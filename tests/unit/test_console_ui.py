@@ -64,7 +64,7 @@ def test_optimize_widgets_present(window):
 
 
 def test_mode_switch_visibility(window):
-    window.mode_combo.setCurrentIndex(0)
+    window.mode_combo.setCurrentIndex(window.mode_combo.findData('live'))
     assert window.live_group.isVisibleTo(window)
     assert not window.optimize_group.isVisibleTo(window)
     window.mode_combo.setCurrentIndex(window.mode_combo.findData('optimize'))

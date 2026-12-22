@@ -649,7 +649,7 @@ class Console(QMainWindow):
         overlay = self.root / 'external' / 'fastlivo2' / 'setup.bash'
         source_overlay = (f'source "{overlay}" && set +u && ' if overlay.is_file() else '')
         command = (f'source /opt/ros/humble/setup.bash && {source_overlay}'
-                   f'source "{setup_script(self.root)}" && ros2 topic list -t')
+                   f'source "{setup_script(self.root)}" && exec ros2 topic list -t')
         proc.start('bash', ['-lc', command])
         proc.finished.connect(lambda code, status: self._fill_topics(proc))
         self._topic_proc = proc
@@ -874,8 +874,9 @@ class Console(QMainWindow):
             self.state_label.setText('正在停止')
 
     def _finish_live(self):
-        command = (f'ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1 ros2 service call '
-                   f'{FINISH_SERVICE} std_srvs/srv/Trigger "{{}}"')
+        # 一次性服务调用同样带 exec：QProcess 的 pid 即 ros2 本体，不留包装器残留。
+        command = (f'export ROS_DOMAIN_ID=89 ROS_LOCALHOST_ONLY=1 && '
+                   f'exec ros2 service call {FINISH_SERVICE} std_srvs/srv/Trigger "{{}}"')
         proc = QProcess(self)
         proc.setProcessChannelMode(QProcess.MergedChannels)
         proc.start('bash', ['-lc',
@@ -1220,7 +1221,7 @@ class Console(QMainWindow):
     # ---------- shared status ----------
     def _update_status_bar(self):
         mode = {'live': '在线建图', 'record': '录制数据集',
-                'bag': '数据集建图', 'optimize': '离线优化'}[self.current_mode()]
+                'bag': '数据集建图', 'optimize': '离线优化'}.get(self.current_mode(), '未选择模式')
         output = self.output_edit.text().strip() or '自动时间戳目录'
         pgo = 'PGO 开' if self.pgo_check.isChecked() else 'PGO 关'
         rviz = ('RViz 开' if self.rviz_process is not None
