@@ -142,6 +142,10 @@ bash scripts/mapping_console.sh                            # 建图/优化控制
 7. 外置盘 `/media/hong/My Passport/data/2` 未挂载时，真实数据测试一律 BLOCKED。
 8. 本机为 Wayland+GNOME：Qt 应用直接跑在 `DISPLAY=:0`（XWayland）即可；
    `QT_QPA_PLATFORM=wayland` 可切换原生 Wayland。
+9. CloudCompare（Ubuntu/Debian 的 2.11.x 包）**不带 qPCL 插件**，`.pcd` 会报
+   `Can't guess file format: unhandled file extension 'pcd'`，这不是点云坏。
+   用 `scripts/pcd_to_ply.py <map.pcd>` 转成 `.ply`（内置 Core I/O 直接可开），
+   或改用带 qPCL 的 CloudCompare（自行编译/AppImage）。
 
 ## 8. 入口脚本一览
 
@@ -152,6 +156,7 @@ bash scripts/mapping_console.sh                            # 建图/优化控制
 | `scripts/run_complete_mapping.sh` | 全流程（建图 + 优化） |
 | `scripts/map_studio.sh` | UI：MapStudio 查看器 |
 | `scripts/mapping_console.sh` | UI：建图控制台 |
+| `scripts/pcd_to_ply.py` | 点云格式转换（PCD → PLY，供 CloudCompare） |
 | `scripts/build_workspace.sh` | colcon 构建工作区 overlay |
 | `scripts/mapping_launch_env.sh` | launch 环境（ROS/外部 overlay/本仓库 overlay 顺序 source） |
 
